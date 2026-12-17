@@ -121,7 +121,7 @@ impl App {
         let Some(list) = self.lib.presentations.clone() else { return };
         let mut open_pres = None;
         let mut play_pres = None;
-        let h = if merged { (ui.available_height() - 60.0).max(200.0) } else { (ctx.content_rect().height() - 300.0).max(380.0) };
+        let h = if merged { (ui.available_height() - 60.0).max(200.0) } else { (ctx.screen_rect().height() - 300.0).max(380.0) };
         let min_tile = if merged { 175.0 } else { 250.0 };
         card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -272,7 +272,7 @@ impl App {
         let left_w = 300.0_f32.min(total * 0.24);
         let right_w = 300.0_f32.min(total * 0.24);
         let mid_w = total - left_w - right_w - 28.0;
-        let h = (ctx.content_rect().height() - 290.0).max(460.0);
+        let h = (ctx.screen_rect().height() - 290.0).max(460.0);
         let mut chosen_group = None;
         let mut add_with: Option<Option<usize>> = None;
         let mut remove = None;
@@ -579,7 +579,7 @@ impl App {
                     ui.horizontal(|ui| {
                         for &i in WEEK_ORDER.iter() {
                             let on = d.days & (1 << i) != 0;
-                            if ui.add(egui::Button::selectable(on, DAYS_IS[i]).min_size(Vec2::new(46.0, 30.0))).clicked() {
+                            if ui.add(egui::Button::new(DAYS_IS[i]).selected(on).min_size(Vec2::new(46.0, 30.0))).clicked() {
                                 d.days ^= 1 << i;
                             }
                         }

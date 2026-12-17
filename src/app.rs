@@ -420,6 +420,13 @@ struct AddDialog {
     error: Option<String>,
 }
 
+/// What BrightIdea asks of ReelNotes (handed over after each call; see tab.rs).
+pub enum Out {
+    Toast(String, bool),
+    Open(PathBuf),
+    Reveal(PathBuf),
+}
+
 pub struct App {
     players: Vec<Player>,
     selected: Option<usize>,
@@ -438,12 +445,12 @@ pub struct App {
     started: bool,
     account: Account,
     show_account: bool,
-    /// The Safn library (files on this computer) on the left, and whether it's shown.
+    /// The old Safn library (files on this computer); ReelNotes' library is used instead.
     files: files::FileBrowser,
     show_files: bool,
     /// Signed in at the last frame (to notice the sign-in going away).
     was_signed_in: bool,
-    /// The update check and whether its window is open.
+    /// The update check and whether its window is open (ReelNotes installs new versions).
     update: Option<UpdateUi>,
     update_open: bool,
     /// Afturkalla / Endurgera: what can be undone, what can be done again, and whether an
@@ -457,62 +464,42 @@ pub struct App {
     lib: Library,
     images: ImageCache,
     viewer_jobs: Vec<Option<ViewerJob>>,
-    /// Started by ReelNotes as a plugin: the connection to it.
-    host: Option<crate::host::HostLink>,
+    /// ReelNotes' UI (for work started outside a frame, e.g. a right-click upload).
+    ctx: egui::Context,
+    /// The settings file.
+    store: crate::store::Store,
+    /// What to hand to ReelNotes (notices, open / show a file).
+    pub outbox: Vec<Out>,
 }
 
 impl App {
-    /// Messages from ReelNotes (when BrightIdea runs as a ReelNotes plugin).
-    fn host_messages(&mut self, ctx: &egui::Context) {
-        let Some(link) = self.host.as_mut() else { return };
-        for m in link.poll() {
-            match m {
-                crate::host::FromHost::Hello { library_folder, .. } => {
-                    // the Safn library opens where ReelNotes' library is
-                    if let Some(d) = library_folder.filter(|d| d.is_dir()) {
-                        self.files.go_to(d);
-                    }
-                }
-                crate::host::FromHost::Show => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                crate::host::FromHost::Upload(files) => {
-                    let files: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
-                    if files.is_empty() {
-                        continue;
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    if !self.signed_in() {
-                        self.toast("Skráðu þig inn á BrightSign aðganginn til að hlaða upp skrám.", ToastKind::Error);
-                        crate::host::toast("Skráðu þig inn á BrightSign aðganginn í BrightIdea fyrst.", true);
-                        self.show_account = true;
-                        continue;
-                    }
-                    let n = files.len();
-                    self.view = View::Content;
-                    self.load_library(ctx, View::Content);
-                    self.upload_files(ctx, files);
-                    crate::host::toast(&format!("Hleð {n} skrám upp í efnissafnið…"), false);
-                }
-                crate::host::FromHost::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            }
+    /// "Senda í BrightSign efnissafn" from ReelNotes' library: upload into the open folder of
+    /// the content library.
+    pub fn upload_from_reelnotes(&mut self, files: Vec<PathBuf>) {
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
+        if files.is_empty() {
+            return;
         }
+        if !self.signed_in() {
+            self.outbox.push(Out::Toast("Skráðu þig inn á BrightSign aðganginn fyrst (BrightIdea › Aðgangur).".into(), true));
+            self.show_account = true;
+            return;
+        }
+        let n = files.len();
+        let ctx = self.ctx.clone();
+        self.upload_files(&ctx, files);
+        self.outbox.push(Out::Toast(format!("Hleð {n} skrám upp í efnissafnið…"), false));
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, demo: bool) -> Self {
-        if let Some(storage) = cc.storage {
-            // ReelNotes' look is dark only (an old light-theme choice is not used).
-            let _ = eframe::get_value::<bool>(storage, "dark").map(|_| set_dark(true));
-        }
-        setup_style(&cc.egui_ctx);
+    pub fn new(ctx: &egui::Context, store: crate::store::Store, sample_mode: Option<String>) -> Self {
         let (tx, rx) = channel();
         let (disc_tx, disc_rx) = channel();
+        // Sample mode (synidaemi.txt in the plugin data folder): made-up screens, presentations and content, no account (for
+        // pictures and trying it out).
+        let sample = sample_mode.is_some();
         let mut players = Vec::new();
-        if let Some(storage) = cc.storage {
-            if let Some(saved) = eframe::get_value::<Vec<Saved>>(storage, "players") {
+        if !sample {
+            if let Some(saved) = store.get::<Vec<Saved>>("players") {
                 for s in saved {
                     let mut p = Player::new(s.ip, s.name, s.serial);
                     p.user = if s.user.is_empty() { "admin".into() } else { s.user };
@@ -520,46 +507,30 @@ impl App {
                     players.push(p);
                 }
             }
-        }
-        if demo {
+        } else {
             players.push(Player::demo());
         }
         // A sign-in kept from last time (sealed with the Windows user's key; see secret.rs).
         let mut restored = None;
-        if let Some(storage) = cc.storage {
-            if let Some(refresh) = eframe::get_value::<String>(storage, "bsn_login").and_then(|s| crate::secret::open(&s)) {
+        if !sample {
+            if let Some(refresh) = store.get::<String>("bsn_login").and_then(|s| crate::secret::open(&s)) {
                 if !refresh.is_empty() {
-                    restored = Some(Tokens {
-                        access: String::new(),
-                        refresh,
-                        expires_at: Instant::now(),
-                        email: eframe::get_value::<String>(storage, "bsn_email").unwrap_or_default(),
-                    });
+                    restored = Some(Tokens { access: String::new(), refresh, expires_at: Instant::now(), email: store.get::<String>("bsn_email").unwrap_or_default() });
                 }
             }
         }
         App {
             images: ImageCache::default(),
             viewer_jobs: Vec::new(),
-            host: crate::host::start(&cc.egui_ctx),
-            // `--tab efni|kynningar|timaaaetlun` opens on that view.
-            view: {
-                let args: Vec<String> = std::env::args().collect();
-                match args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)).map(String::as_str) {
-                    Some("efni") => View::Content,
-                    Some("kynningar") => View::Screens,
-                    Some("timaaaetlun") => View::Schedule,
-                    _ => View::default(),
-                }
-            },
+            view: View::Screens,
             lib: {
                 let mut l = Library::default();
-                if std::env::args().any(|a| a == "--sample-library") {
+                if sample {
                     l.sample = true;
                     l.content = Some(library_ui::sample_content());
                     let (pres, groups) = library_ui::sample_plan();
                     l.set_sample_plan(pres, groups);
-                    if std::env::args().any(|a| a == "--open-sample") {
+                    if sample_mode.as_deref() == Some("open") {
                         l.open_sample();
                     }
                 }
@@ -577,37 +548,24 @@ impl App {
             add_dialog: None,
             confirm_reboot: None,
             toasts: Vec::new(),
-            screenshot,
+            // sample mode: no network search (pictures show only made-up screens)
+            screenshot: if sample { Some(PathBuf::new()) } else { None },
             frame: 0,
             shot_requested: false,
             started: false,
-            account: Account {
-                saved_network: cc.storage.and_then(|s| eframe::get_value::<String>(s, "bsn_network")),
-                ..Default::default()
-            },
-            // `--account` opens straight to the BrightSign account window.
-            show_account: std::env::args().any(|a| a == "--account"),
-            files: {
-                let args: Vec<String> = std::env::args().collect();
-                let mut f = match args.iter().position(|a| a == "--files-dir").and_then(|i| args.get(i + 1)) {
-                    Some(d) => files::FileBrowser::at(PathBuf::from(d)),
-                    None => files::FileBrowser::default(),
-                };
-                if let Some(p) = cc.storage.and_then(|s| eframe::get_value::<Vec<String>>(s, "files_pinned")) {
-                    f.pinned = p.into_iter().map(PathBuf::from).collect();
-                }
-                if let Some(h) = cc.storage.and_then(|s| eframe::get_value::<f32>(s, "files_tree_h")) {
-                    f.tree_h = h;
-                }
-                f
-            },
-            show_files: cc.storage.and_then(|s| eframe::get_value::<bool>(s, "show_files")).unwrap_or(true),
+            account: Account { saved_network: if sample { None } else { store.get::<String>("bsn_network") }, ..Default::default() },
+            show_account: false,
+            files: files::FileBrowser::default(),
+            show_files: false,
             was_signed_in: false,
             update: None,
             update_open: false,
             history: Vec::new(),
             future: Vec::new(),
             replaying: false,
+            ctx: ctx.clone(),
+            store,
+            outbox: Vec::new(),
         }
     }
 
@@ -635,7 +593,9 @@ impl App {
     // ---------- network actions ----------
 
     fn start_search(&mut self, ctx: &egui::Context) {
-        if self.searching {
+        // A screenshot run never looks at the network: pictures show only made-up screens,
+        // never real ones found where the picture happens to be taken.
+        if self.searching || self.screenshot.is_some() {
             return;
         }
         self.searching = true;
@@ -1396,80 +1356,53 @@ impl App {
     // ---------- drawing ----------
 
     /// ReelNotes' menu bar (ui.rs `ui_menu`): menus from the left, the account on the right.
-    fn menu_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        egui::TopBottomPanel::top("menu")
+    /// BrightIdea's menus, in a row at the top of the tab (ReelNotes' own menus are above).
+    fn menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let ctx = &ui.ctx().clone();
+        egui::TopBottomPanel::top("bi-menu")
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(c_bg()).inner_margin(egui::Margin::symmetric(8, 5)))
-            .show(ctx, |ui| {
-                egui::MenuBar::new().ui(ui, |ui| {
+            .show_inside(ui, |ui| {
+                egui::menu::bar(ui, |ui| {
                     ui.label(RichText::new("▶ BrightIdea").color(c_accent()).strong());
                     ui.add_space(6.0);
-                    ui.menu_button("Skrá", |ui| {
+                    ui.menu_button("Skjáir", |ui| {
                         if ui.button("Leita að skjám").clicked() {
                             actions.push(Action::Search);
-                            ui.close();
+                            ui.close_menu();
                         }
                         if ui.button("Bæta við skjá eftir IP…").clicked() {
                             actions.push(Action::OpenAdd);
-                            ui.close();
+                            ui.close_menu();
                         }
                         if ui.button("Prófa sýniskjá").clicked() {
                             actions.push(Action::AddDemo);
-                            ui.close();
+                            ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Hlaða upp skrám í Efni…").clicked() {
-                            ui.close();
+                        if ui.button("Hlaða upp skrám í efnissafnið…").clicked() {
+                            ui.close_menu();
                             if let Some(files) = rfd::FileDialog::new().set_title("Hlaða upp í efnissafnið").pick_files() {
-                                self.view = View::Content;
                                 self.upload_files(ctx, files);
                             }
                         }
-                        ui.separator();
-                        if ui.button("Hætta").clicked() {
-                            ui.close();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
                     });
                     ui.menu_button("Breyta", |ui| self.edit_menu(ctx, ui));
-                    ui.menu_button("Skoða", |ui| {
-                        if ui.checkbox(&mut self.show_files, "Safn (skrár á tölvunni)").clicked() {
-                            ui.close();
-                        }
-                        ui.separator();
-                        for (v, label, key) in [(View::Screens, "Skjáir og kynningar", "Ctrl+1"), (View::Content, "Efni", "Ctrl+2"), (View::Schedule, "Tímaáætlun", "Ctrl+3")] {
-                            if ui.button(format!("{label}   {key}")).clicked() {
-                                self.view = v;
-                                self.load_library(ctx, v);
-                                ui.close();
-                            }
-                        }
-                    });
                     ui.menu_button("Aðgangur", |ui| {
                         let label = if self.signed_in() { "Aðgangurinn minn…" } else { "Skrá inn á BrightSign aðganginn…" };
                         if ui.button(label).clicked() {
                             actions.push(Action::OpenAccount);
-                            ui.close();
+                            ui.close_menu();
                         }
                         if self.signed_in() && ui.button("Skrá út").clicked() {
                             actions.push(Action::Logout);
-                            ui.close();
+                            ui.close_menu();
                         }
                     });
                     ui.menu_button("Hjálp", |ui| {
-                        if let Some(h) = &self.host {
-                            // viðbót í ReelNotes: ReelNotes setur nýjar útgáfur upp (Viðbætur)
-                            let v = if h.version.is_empty() { String::new() } else { format!(" {}", h.version) };
-                            ui.label(RichText::new(format!("Viðbót í ReelNotes{v}")).color(c_muted()));
-                            ui.label(RichText::new("Nýjar útgáfur: Viðbætur í ReelNotes.").small().color(c_muted()));
-                        } else if ui.button("Leita að uppfærslum…").clicked() {
-                            ui.close();
-                            self.check_updates(ctx, false);
-                        }
-                        ui.separator();
                         ui.label(RichText::new(format!("BrightIdea {} – stjórnun á BrightSign skjám", crate::updater::VERSION)).strong());
-                        ui.label(RichText::new("Útlit, safn og tímalína úr ReelNotes.").color(c_muted()));
-                        ui.label(RichText::new("Dragðu skrár úr Safni yfir í Efni til að hlaða þeim upp,\neða beint á tímalínu kynningar.").color(c_muted()));
+                        ui.label(RichText::new("Viðbót í ReelNotes. Nýjar útgáfur: Viðbætur í ReelNotes.").color(c_muted()));
+                        ui.label(RichText::new("Dragðu skrár úr safni ReelNotes á tímalínu kynningar til að hlaða þeim upp,\neða hægrismelltu á þær › Senda í BrightSign efnissafn.").color(c_muted()));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let who = match &self.account.tokens {
@@ -1489,12 +1422,12 @@ impl App {
             });
     }
 
-    /// ReelNotes' status bar (ui.rs `ui_status`): one small line at the bottom.
-    fn status_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("status")
+    /// One small line at the bottom of the tab (like ReelNotes' status bar).
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::TopBottomPanel::bottom("bi-status")
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(c_bg()).inner_margin(egui::Margin::symmetric(10, 4)))
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     let online = self.players.iter().filter(|p| p.online == Some(true)).count();
                     let mut text = format!("{} skjáir · {online} svara", self.players.len());
@@ -2346,16 +2279,13 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl App {
+    /// Every frame, also while another ReelNotes tab is open: messages from worker threads,
+    /// the sign-in, pings.
+    pub fn tick(&mut self, ctx: &egui::Context) {
         if !self.started {
             self.started = true;
             self.start_search(ctx);
-            // A quiet look for a newer version (a note only when there is one). As a ReelNotes
-            // plugin, ReelNotes installs new versions instead.
-            if self.screenshot.is_none() && self.host.is_none() {
-                self.check_updates(ctx, true);
-            }
             if self.signed_in() && self.screenshot.is_none() {
                 // Signed in from last time: read the account first; that pings every player.
                 self.load_networks(ctx);
@@ -2375,53 +2305,29 @@ impl eframe::App for App {
         }
         self.was_signed_in = signed_in;
         self.handle_messages(ctx);
-        self.host_messages(ctx);
         if self.last_ping.elapsed() > PING_EVERY {
             self.ping_all(ctx);
         }
+        let session = self.session.clone();
+        self.images.pump(ctx, &session);
+    }
+
+    /// The BrightIdea tab: the area right of ReelNotes' library.
+    pub fn tab_ui(&mut self, ui: &mut egui::Ui, host: &mut dyn reelnotes_plugin_api::Host) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         ctx.request_repaint_after(Duration::from_secs(2));
+        // Files dragged from ReelNotes' library (onto a presentation's timeline or its content).
+        set_host_drag(ctx, host.dragged_files());
 
         let mut actions = Vec::new();
-        // ReelNotes' layout (ui.rs `draw`): menu bar, status bar, the library on the left,
-        // document tabs over the middle.
-        self.menu_bar(ctx, &mut actions);
-        self.status_bar(ctx);
-        if self.show_files {
-            let panel = egui::SidePanel::left("files")
-                .default_width(290.0)
-                .width_range(200.0..=520.0)
-                .frame(egui::Frame::new().fill(c_card()).inner_margin(egui::Margin::symmetric(10, 4)))
-                .show(ctx, |ui| self.files_panel(ctx, ui));
-            // A file from the content library dropped here is copied onto the computer.
-            if egui::DragAndDrop::has_payload_of_type::<crate::library::ContentItem>(ctx) {
-                let rect = panel.response.rect;
-                if ctx.pointer_latest_pos().is_some_and(|p| rect.contains(p)) {
-                    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("safn-drop")));
-                    painter.rect_stroke(rect.shrink(3.0), CornerRadius::same(6), Stroke::new(2.0_f32, c_accent()), egui::StrokeKind::Inside);
-                    painter.text(rect.center_bottom() - Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, "Slepptu til að afrita á tölvuna", egui::FontId::proportional(14.0), Color32::WHITE);
-                    if ctx.input(|i| i.pointer.any_released()) {
-                        if let Some(c) = egui::DragAndDrop::take_payload::<crate::library::ContentItem>(ctx) {
-                            let item = (*c).clone();
-                            self.copy_to_computer(ctx, item);
-                        }
-                    }
-                }
-            }
-        }
-        self.tabs_bar(ctx);
-        ctx.input(|i| {
-            if i.modifiers.command && i.key_pressed(egui::Key::Num1) {
-                self.view = View::Screens;
-            } else if i.modifiers.command && i.key_pressed(egui::Key::Num2) {
-                self.view = View::Content;
-            } else if i.modifiers.command && i.key_pressed(egui::Key::Num3) {
-                self.view = View::Schedule;
-            }
-        });
-        // While files are dragged over the window, show where they will go.
+        // BrightIdea's own menus and status line, inside the tab.
+        self.menu_bar(ui, &mut actions);
+        self.status_bar(ui);
+        // While files are dragged over the window from Explorer/Finder, show where they will go.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let folder = self.lib.drop_folder_label();
-            let screen = ctx.content_rect();
+            let screen = ui.max_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-overlay")));
             painter.rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(150));
             let r = egui::Rect::from_center_size(screen.center(), Vec2::new(520.0, 150.0));
@@ -2439,23 +2345,18 @@ impl eframe::App for App {
         // Files dropped on the window go to the content library.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
-            self.view = View::Content;
             self.upload_files(ctx, dropped);
         }
-        // A presentation open for editing gets the whole middle, with its timeline at the bottom
+        // A presentation open for editing gets the whole tab, with its timeline at the bottom
         // (ReelNotes' Edit tab).
-        let editing = self.view == View::Screens && self.lib.editing();
+        let editing = self.lib.editing();
         // The open presentation's timeline undoes its own edits first (read before it draws).
         let (tl_undo, tl_redo) = if editing { self.lib.timeline_undo_state() } else { (false, false) };
-        let central = egui::CentralPanel::default()
+        egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(if editing { c_card() } else { c_bg() }).inner_margin(egui::Margin::same(if editing { 0 } else { 12 })))
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 if editing {
                     self.presentation_editor(ctx, ui);
-                    return;
-                }
-                if self.view != View::Screens {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.library_view(ctx, ui));
                     return;
                 }
                 // Skjáir og kynningar: the screens, the presentation tiles beside them, and the
@@ -2490,29 +2391,9 @@ impl eframe::App for App {
                     });
                 });
             });
-        // Files dragged from the Safn library onto Efni are uploaded into the open folder.
-        if self.view == View::Content && egui::DragAndDrop::has_payload_of_type::<files::LocalFiles>(ctx) {
-            let rect = central.response.rect;
-            let over = ctx.pointer_latest_pos().is_some_and(|p| rect.contains(p));
-            if over {
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("files-drop")));
-                painter.rect_stroke(rect.shrink(4.0), CornerRadius::same(6), Stroke::new(2.0_f32, c_accent()), egui::StrokeKind::Inside);
-                painter.text(
-                    rect.center_bottom() - Vec2::new(0.0, 30.0),
-                    egui::Align2::CENTER_CENTER,
-                    format!("Slepptu til að hlaða upp í {}", self.lib.drop_folder_label()),
-                    egui::FontId::proportional(15.0),
-                    Color32::WHITE,
-                );
-            }
-            if over && ctx.input(|i| i.pointer.any_released()) {
-                if let Some(f) = egui::DragAndDrop::take_payload::<files::LocalFiles>(ctx) {
-                    let list = f.0.clone();
-                    self.upload_files(ctx, list);
-                }
-            }
+        if host_drag_taken(ctx) {
+            let _ = host.take_dragged_files();
         }
-        files::drag_ghost(self, ctx);
         self.undo_keys(ctx, tl_undo, tl_redo);
         self.library_dialogs(ctx);
         self.dialogs(ctx, &mut actions);
@@ -2545,7 +2426,7 @@ impl eframe::App for App {
                 });
             }
         }
-        // A file being dragged from the library follows the pointer.
+        // A file being dragged from the content library follows the pointer.
         if let Some(c) = egui::DragAndDrop::payload::<crate::library::ContentItem>(ctx) {
             if let Some(pos) = ctx.pointer_latest_pos() {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -2570,40 +2451,28 @@ impl eframe::App for App {
                     });
             }
         }
-        let session = self.session.clone();
-        self.images.pump(ctx, &session);
         self.toasts(ctx);
         for a in actions {
             self.apply(ctx, a);
         }
-        self.handle_screenshot(ctx);
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::from(c_bg()).to_array()
-    }
-
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.screenshot.is_some() {
+    /// Saves the settings (ReelNotes is closing; also after changes).
+    pub fn save_store(&mut self) {
+        if self.lib.sample {
             return;
         }
-        // Never keep a window size (see main.rs).
-        storage.set_string("window", String::new());
-        eframe::set_value(storage, "dark", &dark());
         if let Some(n) = &self.account.saved_network {
-            eframe::set_value(storage, "bsn_network", n);
+            self.store.set("bsn_network", n);
         }
         // Remember the sign-in only in sealed form (Windows user key); empty when signed out.
         let tokens = self.session.lock().ok().and_then(|g| g.clone());
         let sealed = tokens.as_ref().and_then(|t| crate::secret::seal(&t.refresh)).unwrap_or_default();
-        eframe::set_value(storage, "bsn_login", &sealed);
-        eframe::set_value(storage, "bsn_email", &tokens.map(|t| t.email).unwrap_or_default());
+        self.store.set("bsn_login", &sealed);
+        self.store.set("bsn_email", &tokens.map(|t| t.email).unwrap_or_default());
         let saved: Vec<Saved> = self.players.iter().filter(|p| !p.demo).map(|p| p.saved()).collect();
-        eframe::set_value(storage, "players", &saved);
-        eframe::set_value(storage, "show_files", &self.show_files);
-        let pinned: Vec<String> = self.files.pinned.iter().map(|p| p.display().to_string()).collect();
-        eframe::set_value(storage, "files_pinned", &pinned);
-        eframe::set_value(storage, "files_tree_h", &self.files.tree_h);
+        self.store.set("players", &saved);
+        self.store.write();
     }
 }
 
@@ -2613,10 +2482,10 @@ impl eframe::App for App {
 fn run_login_window(url: &str) -> Msg {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => return Msg::LoginClosed(Some(format!("Gat ekki opnað innskráningu: {e}"))),
-    };
+    let exe = crate::helper_exe();
+    if !exe.is_file() {
+        return Msg::LoginClosed(Some(format!("Innskráningarforritið fannst ekki ({}).", exe.display())));
+    }
     let mut cmd = Command::new(exe);
     cmd.arg("--bsn-login").arg(url).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -2779,7 +2648,7 @@ fn demo_picture() -> egui::ColorImage {
             px.push(c);
         }
     }
-    egui::ColorImage::new([w, h], px)
+    egui::ColorImage { size: [w, h], pixels: px }
 }
 
 // ---------- widgets & style ----------
@@ -3090,7 +2959,7 @@ fn logo(ui: &mut egui::Ui) {
 }
 
 fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    let screen = ctx.content_rect();
+    let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new(("shade", id)))
         .order(egui::Order::Middle)
         .fixed_pos(screen.min)
@@ -3106,4 +2975,46 @@ fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(card().inner_margin(egui::Margin::same(24)))
         .show(ctx, add);
+}
+
+// ---------- files dragged from ReelNotes' library ----------
+
+/// Files being dragged from ReelNotes' library (set by the tab each frame for drop targets).
+pub(crate) struct HostFiles(pub Vec<PathBuf>);
+
+fn host_drag_id() -> egui::Id {
+    egui::Id::new("bi-host-drag")
+}
+
+fn host_taken_id() -> egui::Id {
+    egui::Id::new("bi-host-drag-taken")
+}
+
+pub(crate) fn set_host_drag(ctx: &egui::Context, files: Option<Vec<PathBuf>>) {
+    ctx.data_mut(|d| {
+        d.insert_temp(host_drag_id(), files);
+        d.insert_temp(host_taken_id(), false);
+    });
+}
+
+/// The files dragged from ReelNotes' library right now, if any.
+pub(crate) fn host_drag(ctx: &egui::Context) -> Option<HostFiles> {
+    let taken = ctx.data(|d| d.get_temp::<bool>(host_taken_id())).unwrap_or(false);
+    if taken {
+        return None;
+    }
+    ctx.data(|d| d.get_temp::<Option<Vec<PathBuf>>>(host_drag_id())).flatten().map(HostFiles)
+}
+
+/// Takes the dragged files (they were dropped on BrightIdea).
+pub(crate) fn take_host_drag(ctx: &egui::Context) -> Option<HostFiles> {
+    let f = host_drag(ctx);
+    if f.is_some() {
+        ctx.data_mut(|d| d.insert_temp(host_taken_id(), true));
+    }
+    f
+}
+
+pub(crate) fn host_drag_taken(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(host_taken_id())).unwrap_or(false)
 }

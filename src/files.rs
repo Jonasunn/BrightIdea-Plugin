@@ -52,12 +52,29 @@ pub(super) struct FileBrowser {
     home: PathBuf,
     cache: Arc<Mutex<HashMap<PathBuf, Listing>>>,
     pending: Arc<Mutex<HashSet<PathBuf>>>,
+    /// `--files-dir`: the sample folder's parent, shown as `C:\BrightIdea` (screenshots never
+    /// show where on this computer the sample folder really is, e.g. the user's name).
+    mask: Option<PathBuf>,
 }
+
+/// How a masked sample folder's parent is shown.
+const MASK_SHOWN: &str = "C:\\BrightIdea";
 
 impl FileBrowser {
     /// A library whose home folder is `home` (`--files-dir`, for screenshots of sample folders).
     pub(super) fn at(home: PathBuf) -> FileBrowser {
-        FileBrowser { address: home.display().to_string(), expanded: [home.clone()].into_iter().collect(), dir: home.clone(), home, ..FileBrowser::default() }
+        let mask = home.parent().map(Path::to_path_buf);
+        let mut f = FileBrowser { expanded: [home.clone()].into_iter().collect(), dir: home.clone(), home: home.clone(), mask, ..FileBrowser::default() };
+        f.address = f.shown(&home);
+        f
+    }
+
+    /// A path as shown in the address field (the sample folder's real place is hidden).
+    fn shown(&self, p: &Path) -> String {
+        if let Some(rest) = self.mask.as_ref().and_then(|m| p.strip_prefix(m).ok()) {
+            return Path::new(MASK_SHOWN).join(rest).display().to_string();
+        }
+        p.display().to_string()
     }
 }
 
@@ -83,6 +100,7 @@ impl Default for FileBrowser {
             home,
             cache: Arc::default(),
             pending: Arc::default(),
+            mask: None,
         }
     }
 }
@@ -407,7 +425,7 @@ impl FileBrowser {
             self.fwd.clear();
         }
         self.dir = dir;
-        self.address = if is_computer(&self.dir) { "Þessi tölva".into() } else { self.dir.display().to_string() };
+        self.address = if is_computer(&self.dir) { "Þessi tölva".into() } else { self.shown(&self.dir) };
         self.address_error = None;
         self.selected.clear();
         // The tree opens down to the folder.
@@ -442,7 +460,7 @@ impl App {
     pub(super) fn files_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let mut acts: Vec<Act> = Vec::new();
         // ræst úr ReelNotes: skrár má opna í ReelNotes og sýna í safni þess
-        let in_reelnotes = self.host.is_some();
+        let in_reelnotes = true;
         let fb = &mut self.files;
         let cur = fb.dir.clone();
         let at_computer = is_computer(&cur);
@@ -490,7 +508,7 @@ impl App {
                 if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     acts.push(Act::GoInput);
                 } else {
-                    fb.address = if at_computer { "Þessi tölva".into() } else { cur.display().to_string() };
+                    fb.address = if at_computer { "Þessi tölva".into() } else { fb.shown(&cur) };
                 }
             }
             let tip = if pinned_now { "Fjarlægja úr flýtileiðum" } else { "Bæta möppunni í flýtileiðir" };
@@ -504,8 +522,16 @@ impl App {
 
         // Breadcrumbs: click a folder to go there.
         let mut chain: Vec<PathBuf> = if at_computer { vec![] } else { cur.ancestors().map(Path::to_path_buf).filter(|a| !a.as_os_str().is_empty()).collect() };
+        // sample folder (screenshots): the chain stops at its parent, shown as "BrightIdea"
+        let mask = fb.mask.clone();
+        if let Some(m) = &mask {
+            if cur.starts_with(m) {
+                chain.retain(|a| a.starts_with(m));
+            }
+        }
         chain.push(computer());
         chain.reverse();
+        let crumb_label = |p: &Path| if mask.as_deref() == Some(p) { "BrightIdea".to_string() } else { crumb_label(p) };
         let home = fb.home.clone();
         let split = chain.len().saturating_sub(3);
         ui.horizontal_wrapped(|ui| {
@@ -518,7 +544,7 @@ impl App {
                     for c in chain[..split].iter().rev() {
                         if ui.button(crumb_label(c)).clicked() {
                             acts.push(Act::Navigate(c.clone()));
-                            ui.close();
+                            ui.close_menu();
                         }
                     }
                 });
@@ -550,7 +576,7 @@ impl App {
                     r.context_menu(|ui| {
                         if ui.button("Fjarlægja úr flýtileiðum").clicked() {
                             acts.push(Act::TogglePin(pf.clone()));
-                            ui.close();
+                            ui.close_menu();
                         }
                     });
                 }
@@ -781,33 +807,33 @@ impl App {
                     if e.is_dir {
                         if ui.button("Opna").clicked() {
                             acts.push(Act::Navigate(e.path.clone()));
-                            ui.close();
+                            ui.close_menu();
                         }
                     } else {
                         if !media.is_empty() && ui.button("Forskoða").clicked() {
                             acts.push(Act::Preview(e.path.clone()));
-                            ui.close();
+                            ui.close_menu();
                         }
                         if ui.button("Hlaða upp í Efni").clicked() {
                             acts.push(Act::Upload(fb.drag_set(&e.path)));
-                            ui.close();
+                            ui.close_menu();
                         }
                         if in_reelnotes && !media.is_empty() && ui.button("Opna í ReelNotes").clicked() {
                             acts.push(Act::OpenInHost(e.path.clone()));
-                            ui.close();
+                            ui.close_menu();
                         }
                     }
                     if in_reelnotes && ui.button("Sýna í safni ReelNotes").clicked() {
                         acts.push(Act::RevealInHost(e.path.clone()));
-                        ui.close();
+                        ui.close_menu();
                     }
                     if ui.button("Sýna í Explorer").clicked() {
                         acts.push(Act::Reveal(e.path.clone()));
-                        ui.close();
+                        ui.close_menu();
                     }
                     if ui.button("Afrita slóð").clicked() {
                         ui.ctx().copy_text(e.path.display().to_string());
-                        ui.close();
+                        ui.close_menu();
                     }
                 });
             }
@@ -895,8 +921,8 @@ impl App {
                     self.view = View::Content;
                     self.upload_files(ctx, files);
                 }
-                Act::OpenInHost(p) => crate::host::open_in_reelnotes(&p),
-                Act::RevealInHost(p) => crate::host::reveal_in_reelnotes(&p),
+                Act::OpenInHost(p) => self.outbox.push(Out::Open(p)),
+                Act::RevealInHost(p) => self.outbox.push(Out::Reveal(p)),
                 Act::Select(p, ctrl, shift) => {
                     if ctrl {
                         if let Some(i) = fb.selected.iter().position(|x| *x == p) {

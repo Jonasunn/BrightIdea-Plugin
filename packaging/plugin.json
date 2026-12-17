@@ -2,14 +2,13 @@
   "id": "brightidea",
   "name": "BrightIdea",
   "version": "@VERSION@",
-  "description_is": "Stjórnun á BrightSign skjám: skjáir og kynningar, efnissafn og tímaáætlun í BSN.cloud.",
-  "description_en": "BrightSign screen management: screens and presentations, content library and schedules in BSN.cloud.",
-  "api": 1,
-  "run": {
-    "windows": "brightidea.exe",
-    "macos": "brightidea"
+  "description_is": "Stjórnun á BrightSign skjám: skjáir, skjáhópar og kynningar í BSN.cloud, í eigin flipa.",
+  "description_en": "BrightSign screen management: screens, screen groups and presentations in BSN.cloud, in its own tab.",
+  "api": 2,
+  "library": {
+    "windows": "brightidea.dll",
+    "macos": "libbrightidea.dylib"
   },
-  "args": ["--reelnotes-plugin"],
   "tab": true,
   "actions": [
     {

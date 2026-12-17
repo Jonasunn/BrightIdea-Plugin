@@ -220,11 +220,11 @@ impl App {
         let u = self.history.last().map(|s| s.label.clone());
         let r = self.future.last().map(|s| s.label.clone());
         if ui.add_enabled(u.is_some(), egui::Button::new(format!("Afturkalla {}   Ctrl+Z", u.clone().map(|l| format!("„{l}“")).unwrap_or_default()))).clicked() {
-            ui.close();
+            ui.close_menu();
             self.undo_redo(ctx, false);
         }
         if ui.add_enabled(r.is_some(), egui::Button::new(format!("Endurgera {}   Ctrl+Y", r.clone().map(|l| format!("„{l}“")).unwrap_or_default()))).clicked() {
-            ui.close();
+            ui.close_menu();
             self.undo_redo(ctx, true);
         }
         if !self.history.is_empty() {
@@ -238,7 +238,7 @@ impl App {
                 }
             }
             if let Some(k) = back_to {
-                ui.close();
+                ui.close_menu();
                 for _ in k..n {
                     self.undo_redo(ctx, false);
                 }

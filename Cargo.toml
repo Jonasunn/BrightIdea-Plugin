@@ -1,17 +1,26 @@
 [package]
 name = "brightidea"
-version = "1.1.0"
+version = "2.0.0"
 edition = "2021"
-description = "BrightIdea – stjórnun á BrightSign skjáspilurum"
+description = "BrightIdea – stjórnun á BrightSign skjáspilurum, sem flipi í ReelNotes"
 publish = false
 
-[[bin]]
+# The tab: a library ReelNotes loads (brightidea.dll / libbrightidea.dylib).
+[lib]
 name = "brightidea"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+# The BrightSign sign-in window and the preview window: small programs of their own (a web
+# view each), started by the tab.
+[[bin]]
+name = "brightidea-helper"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "persistence"] }
-egui = "0.33"
+# ReelNotes' own UI library and the Plugin / Host traits (same versions as ReelNotes).
+reelnotes-plugin-api = { path = "../../plugin-api" }
+egui = { version = "=0.31.1", default-features = false }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 mdns-sd = "0.13"
 md-5 = "0.10"

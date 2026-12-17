@@ -1241,7 +1241,7 @@ impl App {
             return;
         };
         // A Windows-Explorer-style browser: tree, address bar, sortable details, right-click menu.
-        let height = (ui.ctx().content_rect().height() - 330.0).max(420.0);
+        let height = (ui.ctx().screen_rect().height() - 330.0).max(420.0);
         let ev = card()
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {

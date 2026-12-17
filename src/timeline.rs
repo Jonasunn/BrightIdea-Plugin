@@ -523,7 +523,7 @@ impl App {
             _ => {}
         }
         // Files from Safn dropped on the content library go into the folder open there.
-        if egui::DragAndDrop::has_payload_of_type::<super::super::files::LocalFiles>(ctx) {
+        if crate::app::host_drag(ctx).is_some() {
             let rect = side_panel.response.rect;
             if ctx.pointer_latest_pos().is_some_and(|p| rect.contains(p)) {
                 let folder_label = {
@@ -534,7 +534,7 @@ impl App {
                 painter.rect_stroke(rect.shrink(3.0), CornerRadius::same(6), Stroke::new(2.0_f32, c_accent()), egui::StrokeKind::Inside);
                 painter.text(rect.center_bottom() - Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, format!("Slepptu til að hlaða upp í {folder_label}"), egui::FontId::proportional(14.0), Color32::WHITE);
                 if ctx.input(|i| i.pointer.any_released()) {
-                    if let Some(f) = egui::DragAndDrop::take_payload::<super::super::files::LocalFiles>(ctx) {
+                    if let Some(f) = crate::app::take_host_drag(ctx) {
                         todo.push(Do::UploadTo(f.0.clone(), o.side.path.clone()));
                     }
                 }
@@ -841,7 +841,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
 
     // ---- files dragged onto the timeline
     let lib_drag = egui::DragAndDrop::payload::<ContentItem>(&ctx);
-    let local_drag = egui::DragAndDrop::payload::<super::super::files::LocalFiles>(&ctx);
+    let local_drag = crate::app::host_drag(&ctx);
     let over_lanes = pointer.is_some_and(|p| lanes.contains(p) || ruler.contains(p));
     if over_lanes && (lib_drag.is_some() || local_drag.is_some()) {
         let p = pointer.unwrap_or_default();
@@ -878,7 +878,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
                             tl.checkpoint();
                             tl.insert(at, (*c).clone(), secs);
                         }
-                    } else if let Some(f) = egui::DragAndDrop::take_payload::<super::super::files::LocalFiles>(&ctx) {
+                    } else if let Some(f) = crate::app::take_host_drag(&ctx) {
                         todo.push(Do::Upload(f.0.clone(), at));
                     }
                 }
@@ -966,17 +966,17 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
         if let Some(i) = menu_clip {
             if ui.button("Setja aðra skrá í staðinn…").clicked() {
                 todo.push(Do::Pick(i));
-                ui.close();
+                ui.close_menu();
             }
             if ui.button("Forskoða").clicked() {
                 if let Some(c) = tl.clips.get(i) {
                     todo.push(Do::Preview(c.item.clone()));
                 }
-                ui.close();
+                ui.close_menu();
             }
             if ui.button("Taka út").clicked() {
                 tl.remove(i);
-                ui.close();
+                ui.close_menu();
             }
         } else {
             ui.label(RichText::new("Dragðu skrár hingað úr Efnissafni eða Safni").color(c_muted()));

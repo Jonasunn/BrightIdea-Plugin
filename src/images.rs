@@ -185,7 +185,7 @@ impl App {
                 let html = crate::viewer::page_html(&title_for_page(&page), &page);
                 let page_path = dir.join(crate::library::cache_name(&format!("page-{}", page.iter().map(|p| p.file_name.as_str()).collect::<Vec<_>>().join("|")), "forskodun.html"));
                 std::fs::write(&page_path, html).map_err(|e| e.to_string())?;
-                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let exe = crate::helper_exe();
                 let mut cmd = std::process::Command::new(exe);
                 cmd.arg("--viewer").arg(&page_path).arg(title_for_page(&page));
                 #[cfg(windows)]

@@ -117,19 +117,19 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Skjáahópur").small().color(c_muted()));
             for &g in &playing {
-                if ui.add(egui::Button::selectable(g == gi, RichText::new(&groups[g].name).size(12.5))).on_hover_text("Hópur sem spilar þessa kynningu").clicked() && g != gi {
+                if ui.add(egui::Button::new(RichText::new(&groups[g].name).size(12.5)).selected(g == gi)).on_hover_text("Hópur sem spilar þessa kynningu").clicked() && g != gi {
                     switch_to = Some(g);
                 }
             }
             if !playing.contains(&gi) {
-                let _ = ui.add(egui::Button::selectable(true, RichText::new(&groups[gi].name).size(12.5)));
+                let _ = ui.add(egui::Button::new(RichText::new(&groups[gi].name).size(12.5)).selected(true));
             }
             ui.menu_button(RichText::new("Annar hópur…").size(12.5), |ui| {
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (g, grp) in groups.iter().enumerate() {
                         if ui.selectable_label(g == gi, &grp.name).clicked() {
                             switch_to = Some(g);
-                            ui.close();
+                            ui.close_menu();
                         }
                     }
                 });
@@ -138,7 +138,7 @@ impl App {
             ui.label(RichText::new("Dagur").small().color(c_muted()));
             for (d, name) in WEEK {
                 let label = if d == chrono::Local::now().date_naive().weekday().num_days_from_sunday() { format!("{name}•") } else { name.to_string() };
-                if ui.add(egui::Button::selectable(d == wd, RichText::new(label).size(12.5))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(label).size(12.5)).selected(d == wd)).clicked() {
                     self.lib.day.weekday = Some(d);
                 }
             }
@@ -407,7 +407,7 @@ impl App {
                                         self.lib_edit_checkpoint();
                                         library::set_entry_presentation(&mut self.lib.edit[k], &p.id, &p.name);
                                         self.lib.dirty = true;
-                                        ui.close();
+                                        ui.close_menu();
                                     }
                                 }
                             });
@@ -424,7 +424,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (dd, n) in WEEK {
                         let on = mask & (1 << dd) != 0;
-                        if ui.add(egui::Button::selectable(on, RichText::new(n).size(11.5))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(n).size(11.5)).selected(on)).clicked() {
                             let new = if on { mask & !(1 << dd) } else { mask | (1 << dd) };
                             if new != 0 {
                                 self.lib_edit_checkpoint();

@@ -368,7 +368,7 @@ impl Explorer {
                 });
             ui.add_space(4.0);
             for (v, t) in [(ExView::Details, "Listi"), (ExView::Icons, "Tákn")] {
-                if ui.add(egui::Button::selectable(self.view == v, t)).on_hover_text(if v == ExView::Details { "Nánar (dálkar)" } else { "Stór tákn" }).clicked() {
+                if ui.add(egui::Button::new(t).selected(self.view == v)).on_hover_text(if v == ExView::Details { "Nánar (dálkar)" } else { "Stór tákn" }).clicked() {
                     self.view = v;
                 }
             }
@@ -692,7 +692,7 @@ impl Explorer {
         resp.context_menu(|ui| {
             if (c.media == "Image" || c.media == "Video") && !c.is_folder && ui.button("👁  Forskoða").clicked() {
                 *event = Some(ExEvent::Preview(c.clone()));
-                ui.close();
+                ui.close_menu();
             }
             if ui.button(if c.is_folder { "Opna" } else { "Velja / opna" }).clicked() {
                 if c.is_folder {
@@ -700,14 +700,14 @@ impl Explorer {
                 } else {
                     *event = Some(ExEvent::Activate(c.clone()));
                 }
-                ui.close();
+                ui.close_menu();
             }
             if can_delete && !c.is_folder {
                 let label = if many > 1 { format!("🗑  Eyða {many} völdum…") } else { "🗑  Eyða…".to_string() };
                 if ui.button(label).clicked() {
                     // the ids are turned into items (and folders left out) by the caller of show()
                     self.delete_asked = true;
-                    ui.close();
+                    ui.close_menu();
                 }
             }
             if !c.is_folder {
