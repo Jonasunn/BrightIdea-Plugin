@@ -1,0 +1,6 @@
+/target
+/shots
+/dist
+/dmg
+/packaging/Output
+*.png.part

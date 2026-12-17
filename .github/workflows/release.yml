@@ -1,0 +1,63 @@
+# Builds the BrightIdea plugin for ReelNotes (Windows and Mac) when a version tag (v1.2.3) is
+# pushed, and attaches the plugin files (.rnplugin) to a release of this private repository.
+# Install one in ReelNotes with Plugins > Manage plugins > Install from file, or put it in
+# <shared folder>/_ReelNotes/plugins/ (Plugins > Manage plugins > Offer to everyone) so
+# everyone at work is offered it and its updates.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --release --locked
+      - name: Build and pack the plugin
+        shell: pwsh
+        run: ./packaging/make-plugin.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.rnplugin
+
+  macos:
+    # The Intel Mac builds both kinds (aarch64 is cross-compiled) and joins them into one program.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build and pack the plugin
+        run: sh packaging/make-plugin.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.rnplugin
+
+  release:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    # Windows is released even when GitHub has no Mac machine free (re-run the Mac job later;
+    # this job then adds the Mac file to the same release).
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: BrightIdea plugin ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/**/*.rnplugin

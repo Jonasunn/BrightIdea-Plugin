@@ -1,0 +1,22 @@
+{
+  "id": "brightidea",
+  "name": "BrightIdea",
+  "version": "@VERSION@",
+  "description_is": "Stjórnun á BrightSign skjám: skjáir og kynningar, efnissafn og tímaáætlun í BSN.cloud.",
+  "description_en": "BrightSign screen management: screens and presentations, content library and schedules in BSN.cloud.",
+  "api": 1,
+  "run": {
+    "windows": "brightidea.exe",
+    "macos": "brightidea"
+  },
+  "args": ["--reelnotes-plugin"],
+  "tab": true,
+  "actions": [
+    {
+      "id": "upload",
+      "label_is": "Senda í BrightSign efnissafn",
+      "label_en": "Send to BrightSign content",
+      "extensions": ["jpg", "jpeg", "png", "bmp", "gif", "webp", "mp4", "mov", "ts", "mpg", "mpeg", "mkv", "m2ts", "wmv", "vob", "m4v", "webm", "mp3", "wav", "aac", "m4a", "flac", "ogg"]
+    }
+  ]
+}
