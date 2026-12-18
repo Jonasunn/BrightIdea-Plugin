@@ -31,6 +31,8 @@ pub(super) enum ExEvent {
     Preview(ContentItem),
     /// "Eyða" on one or several chosen files (always asked about first).
     Delete(Vec<ContentItem>),
+    /// "Endurnefna…" on a file.
+    Rename(ContentItem),
 }
 
 pub(super) struct Explorer {
@@ -52,6 +54,9 @@ pub(super) struct Explorer {
     expanded: HashSet<String>,
     /// Files can be dragged out (e.g. onto a presentation); the payload is the ContentItem.
     pub(super) draggable: bool,
+    /// Files used by presentations: file id → the presentations' names (a small mark on the
+    /// file; it can't be deleted until it is taken out of them).
+    pub(super) in_use: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Default for Explorer {
@@ -72,6 +77,7 @@ impl Default for Explorer {
             asc: true,
             expanded,
             draggable: false,
+            in_use: std::collections::HashMap::new(),
         }
     }
 }
@@ -83,16 +89,16 @@ const COL_SIZE: f32 = 86.0;
 
 fn kind_is(c: &ContentItem) -> &str {
     if c.is_folder {
-        return "Skráamappa";
+        return crate::i18n::t("Skráamappa", "Folder");
     }
     match c.media.as_str() {
-        "Image" => "Mynd",
-        "Video" => "Myndband",
-        "Audio" => "Hljóð",
-        "Font" => "Letur",
-        "Text" => "Texti",
-        "WebPage" | "DeviceWebPage" => "Vefsíða",
-        "" => "Skrá",
+        "Image" => crate::i18n::t("Mynd", "Picture"),
+        "Video" => crate::i18n::t("Myndband", "Video"),
+        "Audio" => crate::i18n::t("Hljóð", "Audio"),
+        "Font" => crate::i18n::t("Letur", "Font"),
+        "Text" => crate::i18n::t("Texti", "Text"),
+        "WebPage" | "DeviceWebPage" => crate::i18n::t("Vefsíða", "Web page"),
+        "" => crate::i18n::t("Skrá", "File"),
         other => other,
     }
 }
@@ -121,10 +127,22 @@ fn date_is(iso: &str) -> String {
 }
 
 fn folder_name(path: &str) -> String {
-    path.split('\\').filter(|p| !p.is_empty()).next_back().unwrap_or("Efnissafn").to_string()
+    path.split('\\').filter(|p| !p.is_empty()).next_back().unwrap_or(crate::i18n::t("Efnissafn", "Content library")).to_string()
 }
 
 /// Paints a small icon for a folder or a file type into `r` (no font glyphs needed).
+/// "In use on a screen": a small green screen with a play mark, on a file a presentation shows.
+pub(super) fn in_use_mark(p: &egui::Painter, r: egui::Rect) {
+    let green = Color32::from_rgb(0x4C, 0xAF, 0x50);
+    p.circle_filled(r.center(), r.width() * 0.62, Color32::from_black_alpha(170));
+    let screen = egui::Rect::from_center_size(r.center() - Vec2::new(0.0, r.height() * 0.06), Vec2::new(r.width() * 0.86, r.height() * 0.6));
+    p.rect_stroke(screen, CornerRadius::same(2), Stroke::new(1.4_f32, green), egui::StrokeKind::Inside);
+    let c = screen.center();
+    let s = screen.height() * 0.22;
+    p.add(egui::Shape::convex_polygon(vec![egui::pos2(c.x - s * 0.7, c.y - s), egui::pos2(c.x + s, c.y), egui::pos2(c.x - s * 0.7, c.y + s)], green, Stroke::NONE));
+    p.line_segment([egui::pos2(c.x - screen.width() * 0.2, screen.bottom() + 2.0), egui::pos2(c.x + screen.width() * 0.2, screen.bottom() + 2.0)], Stroke::new(1.4_f32, green));
+}
+
 pub(super) fn paint_icon(p: &egui::Painter, r: egui::Rect, kind: &str) {
     let size = r.width();
     let white = Color32::WHITE;
@@ -322,20 +340,20 @@ impl Explorer {
             let nav_btn = |ui: &mut egui::Ui, t: &str, on: bool, tip: &str| {
                 ui.add_enabled(on, egui::Button::new(RichText::new(t).size(15.0)).frame(false).min_size(Vec2::new(30.0, 30.0))).on_hover_text(tip)
             };
-            if nav_btn(ui, "⬅", !self.back.is_empty(), "Til baka").clicked() {
+            if nav_btn(ui, "⬅", !self.back.is_empty(), crate::i18n::t("Til baka", "Back")).clicked() {
                 if let Some(p) = self.back.pop() {
                     self.fwd.push(std::mem::replace(&mut self.path, p));
                     self.selected.clear();
                 }
             }
-            if nav_btn(ui, "➡", !self.fwd.is_empty(), "Áfram").clicked() {
+            if nav_btn(ui, "➡", !self.fwd.is_empty(), crate::i18n::t("Áfram", "Forward")).clicked() {
                 if let Some(p) = self.fwd.pop() {
                     self.back.push(std::mem::replace(&mut self.path, p));
                     self.selected.clear();
                 }
             }
             let parts: Vec<String> = self.path.split('\\').filter(|p| !p.is_empty()).map(String::from).collect();
-            if nav_btn(ui, "⬆", !parts.is_empty(), "Upp um eina möppu").clicked() {
+            if nav_btn(ui, "⬆", !parts.is_empty(), crate::i18n::t("Upp um eina möppu", "Up one folder")).clicked() {
                 nav = Some(parts[..parts.len().saturating_sub(1)].join("\\"));
             }
             ui.add_space(4.0);
@@ -355,7 +373,7 @@ impl Explorer {
                         paint_icon(ui.painter(), r, "Library");
                         let crumb = |ui: &mut egui::Ui, t: &str| ui.add(egui::Button::new(RichText::new(t).color(c_text())).frame(false));
                         ui.label(RichText::new("›").color(c_muted()));
-                        if crumb(ui, "Efnissafn").clicked() {
+                        if crumb(ui, crate::i18n::t("Efnissafn", "Content library")).clicked() {
                             nav = Some("\\".into());
                         }
                         for (i, p) in parts.iter().enumerate() {
@@ -367,13 +385,13 @@ impl Explorer {
                     });
                 });
             ui.add_space(4.0);
-            for (v, t) in [(ExView::Details, "Listi"), (ExView::Icons, "Tákn")] {
-                if ui.add(egui::Button::new(t).selected(self.view == v)).on_hover_text(if v == ExView::Details { "Nánar (dálkar)" } else { "Stór tákn" }).clicked() {
+            for (v, t) in [(ExView::Details, crate::i18n::t("Listi", "List")), (ExView::Icons, crate::i18n::t("Tákn", "Icons"))] {
+                if ui.add(egui::Button::new(t).selected(self.view == v)).on_hover_text(if v == ExView::Details { crate::i18n::t("Nánar (dálkar)", "Details (columns)") } else { crate::i18n::t("Stór tákn", "Large icons") }).clicked() {
                     self.view = v;
                 }
             }
             ui.add_space(4.0);
-            let hint = format!("Leita í {}", folder_name(&self.path));
+            let hint = crate::tf!("Leita í {}", "Search {}", folder_name(&self.path));
             ui.add_sized([search_w, 30.0], egui::TextEdit::singleline(&mut self.filter).hint_text(hint));
         });
         ui.add_space(4.0);
@@ -396,7 +414,7 @@ impl Explorer {
                 ui.allocate_ui_with_layout(Vec2::new(tree_w, body_h), Layout::top_down(Align::Min), |ui| {
                     ui.set_min_size(Vec2::new(tree_w, body_h));
                     egui::ScrollArea::vertical().id_salt((salt, "tree")).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
-                        self.tree(ui, items, "\\", "Efnissafn", 0, &mut nav);
+                        self.tree(ui, items, "\\", crate::i18n::t("Efnissafn", "Content library"), 0, &mut nav);
                     });
                 });
                 let (sep, _) = ui.allocate_exact_size(Vec2::new(9.0, body_h), egui::Sense::hover());
@@ -454,28 +472,28 @@ impl Explorer {
         let chosen_files: Vec<&ContentItem> = chosen.iter().copied().filter(|c| !c.is_folder).collect();
         ui.horizontal(|ui| {
             let n = shown.len();
-            let mut t = format!("{n} atriði");
+            let mut t = crate::tf!("{n} atriði", "{n} items");
             match chosen.len() {
                 0 => {}
-                1 => t.push_str(&format!("   1 atriði valið{}", if chosen[0].is_folder { String::new() } else { format!("   {}", size_is(chosen[0])) })),
+                1 => t.push_str(&crate::tf!("   1 atriði valið{}", "   1 item chosen{}", if chosen[0].is_folder { String::new() } else { format!("   {}", size_is(chosen[0])) })),
                 k => {
                     let bytes: u64 = chosen_files.iter().map(|c| c.size).sum();
-                    t.push_str(&format!("   {k} atriði valin   {}", super::library_ui::size_text(bytes)));
+                    t.push_str(&crate::tf!("   {k} atriði valin   {}", "   {k} items chosen   {}", super::library_ui::size_text(bytes)));
                 }
             }
             if !self.filter.is_empty() {
-                t.push_str("   (leitarniðurstöður)");
+                t.push_str(crate::i18n::t("   (leitarniðurstöður)", "   (search results)"));
             }
             ui.label(RichText::new(t).size(12.5).color(c_muted()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if can_delete && !chosen_files.is_empty() {
-                    let label = if chosen_files.len() > 1 { format!("🗑  Eyða {}…", chosen_files.len()) } else { "🗑  Eyða…".to_string() };
-                    if ui.add(egui::Button::new(RichText::new(label).size(13.0).color(c_red()))).on_hover_text("Eyða völdum skrám úr efnissafninu (spurt fyrst). Ctrl/Shift + smellur velur fleiri.").clicked() {
+                    let label = if chosen_files.len() > 1 { crate::tf!("🗑  Eyða {}…", "🗑  Delete {}…", chosen_files.len()) } else { crate::i18n::t("🗑  Eyða…", "🗑  Delete…").to_string() };
+                    if ui.add(egui::Button::new(RichText::new(label).size(13.0).color(c_red()))).on_hover_text(crate::i18n::t("Eyða völdum skrám úr efnissafninu (spurt fyrst). Ctrl/Shift + smellur velur fleiri.", "Delete the chosen files from the content library (asks first). Ctrl/Shift + click chooses more.")).clicked() {
                         self.delete_asked = true;
                     }
                 }
                 if let [c] = chosen.as_slice() {
-                    if !c.is_folder && (c.media == "Image" || c.media == "Video") && ui.add(egui::Button::new(RichText::new("👁  Forskoða").size(13.0))).clicked() {
+                    if !c.is_folder && (c.media == "Image" || c.media == "Video") && ui.add(egui::Button::new(RichText::new(crate::i18n::t("👁  Forskoða", "👁  Preview")).size(13.0))).clicked() {
                         event = Some(ExEvent::Preview((*c).clone()));
                     }
                 }
@@ -499,11 +517,11 @@ impl Explorer {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 let t = if !self.filter.is_empty() {
-                    "Engin atriði passa við leitina."
+                    crate::i18n::t("Engin atriði passa við leitina.", "No items match the search.")
                 } else if all_empty {
-                    "Efnissafnið er tómt."
+                    crate::i18n::t("Efnissafnið er tómt.", "The content library is empty.")
                 } else {
-                    "Þessi mappa er tóm."
+                    crate::i18n::t("Þessi mappa er tóm.", "This folder is empty.")
                 };
                 ui.label(RichText::new(t).color(c_muted()));
             });
@@ -567,7 +585,7 @@ impl Explorer {
     fn header(&mut self, ui: &mut egui::Ui) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::hover());
         let cols = self.columns(rect);
-        let names = [(SortCol::Name, "Nafn"), (SortCol::Date, "Breytt"), (SortCol::Kind, "Tegund"), (SortCol::Size, "Stærð")];
+        let names = [(SortCol::Name, crate::i18n::t("Nafn", "Name")), (SortCol::Date, crate::i18n::t("Breytt", "Modified")), (SortCol::Kind, crate::i18n::t("Tegund", "Type")), (SortCol::Size, crate::i18n::t("Stærð", "Size"))];
         for (i, (col, label)) in names.iter().enumerate() {
             let r = cols[i];
             let resp = ui.interact(r, ui.id().with(("hdr", i)), egui::Sense::click());
@@ -631,12 +649,17 @@ impl Explorer {
             name = format!("{name}   ({})", c.folder.trim_matches('\\').replace('\\', " › "));
         }
         let font = egui::FontId::proportional(14.0);
-        ui.painter_at(name_r).text(egui::pos2(name_r.left(), rect.center().y), egui::Align2::LEFT_CENTER, name, font.clone(), c_text());
+        let name_end = ui.painter_at(name_r).text(egui::pos2(name_r.left(), rect.center().y), egui::Align2::LEFT_CENTER, name, font.clone(), c_text()).right();
+        // in use by a presentation: a small screen after the name
+        if self.in_use.contains_key(&c.id) {
+            let r = egui::Rect::from_min_size(egui::pos2((name_end + 8.0).min(name_r.right() - 16.0), rect.center().y - 7.0), Vec2::splat(14.0));
+            in_use_mark(ui.painter(), r);
+        }
         let small = egui::FontId::proportional(13.0);
         ui.painter_at(cols[1]).text(egui::pos2(cols[1].left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, date_is(&c.uploaded), small.clone(), c_muted());
         ui.painter_at(cols[2]).text(egui::pos2(cols[2].left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, kind_is(c), small.clone(), c_muted());
         ui.painter_at(cols[3]).text(egui::pos2(cols[3].right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, size_is(c), small, c_muted());
-        let resp = resp.on_hover_text(c.name.clone());
+        let resp = resp.on_hover_text(self.hover_for(c));
         self.interact(&resp, c, can_delete, nav, event);
     }
 
@@ -657,11 +680,22 @@ impl Explorer {
         } else {
             paint_item(p, icon, c, images, 256);
         }
+        if self.in_use.contains_key(&c.id) {
+            in_use_mark(ui.painter(), egui::Rect::from_min_size(egui::pos2(icon.right() - 18.0, icon.top() + 4.0), Vec2::splat(16.0)));
+        }
         let galley = ui.painter().layout(c.name.clone(), egui::FontId::proportional(12.5), c_text(), rect.width() - 8.0);
         let text_pos = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 88.0);
         ui.painter_at(rect.shrink(2.0)).galley(text_pos, galley, c_text());
-        let resp = resp.on_hover_text(c.name.clone());
+        let resp = resp.on_hover_text(self.hover_for(c));
         self.interact(&resp, c, can_delete, nav, event);
+    }
+
+    /// The tooltip of a file: its name, and which presentations use it.
+    fn hover_for(&self, c: &ContentItem) -> String {
+        match self.in_use.get(&c.id) {
+            Some(p) => crate::tf!("{}\nÍ notkun í: {}", "{}\nIn use in: {}", c.name, p.join(", ")),
+            None => c.name.clone(),
+        }
     }
 
     fn interact(&mut self, resp: &egui::Response, c: &ContentItem, can_delete: bool, nav: &mut Option<String>, event: &mut Option<ExEvent>) {
@@ -690,11 +724,11 @@ impl Explorer {
         }
         let many = self.selected.len();
         resp.context_menu(|ui| {
-            if (c.media == "Image" || c.media == "Video") && !c.is_folder && ui.button("👁  Forskoða").clicked() {
+            if (c.media == "Image" || c.media == "Video") && !c.is_folder && ui.button(crate::i18n::t("👁  Forskoða", "👁  Preview")).clicked() {
                 *event = Some(ExEvent::Preview(c.clone()));
                 ui.close_menu();
             }
-            if ui.button(if c.is_folder { "Opna" } else { "Velja / opna" }).clicked() {
+            if ui.button(if c.is_folder { crate::i18n::t("Opna", "Open") } else { crate::i18n::t("Velja / opna", "Choose / open") }).clicked() {
                 if c.is_folder {
                     *nav = Some(c.inner_path());
                 } else {
@@ -702,9 +736,24 @@ impl Explorer {
                 }
                 ui.close_menu();
             }
+            if !c.is_folder && ui.button(crate::i18n::t("✏  Endurnefna…", "✏  Rename…")).clicked() {
+                *event = Some(ExEvent::Rename(c.clone()));
+                ui.close_menu();
+            }
             if can_delete && !c.is_folder {
-                let label = if many > 1 { format!("🗑  Eyða {many} völdum…") } else { "🗑  Eyða…".to_string() };
-                if ui.button(label).clicked() {
+                let label = if many > 1 { crate::tf!("🗑  Eyða {many} völdum…", "🗑  Delete {many} chosen…") } else { crate::i18n::t("🗑  Eyða…", "🗑  Delete…").to_string() };
+                // a file a presentation shows can't be deleted: it is taken out of it first
+                let used = self.in_use.get(&c.id).cloned();
+                let r = ui.add_enabled(used.is_none() || many > 1, egui::Button::new(label));
+                let r = match &used {
+                    Some(p) => r.on_disabled_hover_text(crate::tf!(
+                        "Í notkun í kynningunni: {}. Taktu skrána fyrst út úr henni.",
+                        "In use in the presentation: {}. Take the file out of it first.",
+                        p.join(", ")
+                    )),
+                    None => r,
+                };
+                if r.clicked() {
                     // the ids are turned into items (and folders left out) by the caller of show()
                     self.delete_asked = true;
                     ui.close_menu();

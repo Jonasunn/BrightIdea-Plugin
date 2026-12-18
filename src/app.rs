@@ -259,9 +259,9 @@ impl Player {
         if !self.name.trim().is_empty() {
             self.name.clone()
         } else if !self.serial.is_empty() {
-            format!("Spilari {}", self.serial)
+            crate::tf!("Spilari {}", "Player {}", self.serial)
         } else {
-            format!("Spilari {}", self.ip)
+            crate::tf!("Spilari {}", "Player {}", self.ip)
         }
     }
 
@@ -300,9 +300,9 @@ impl Level {
     }
     fn label(self) -> &'static str {
         match self {
-            Level::Brightness => "Birta",
-            Level::Volume => "Hljóðstyrkur",
-            Level::Contrast => "Skerpa",
+            Level::Brightness => crate::i18n::t("Birta", "Brightness"),
+            Level::Volume => crate::i18n::t("Hljóðstyrkur", "Volume"),
+            Level::Contrast => crate::i18n::t("Skerpa", "Contrast"),
         }
     }
 }
@@ -470,6 +470,8 @@ pub struct App {
     store: crate::store::Store,
     /// What to hand to ReelNotes (notices, open / show a file).
     pub outbox: Vec<Out>,
+    /// BSN.cloud videos fetched into the cache for the timeline's player (content id).
+    video_files: std::collections::HashMap<String, Arc<Mutex<VideoFile>>>,
 }
 
 impl App {
@@ -481,14 +483,14 @@ impl App {
             return;
         }
         if !self.signed_in() {
-            self.outbox.push(Out::Toast("Skráðu þig inn á BrightSign aðganginn fyrst (BrightIdea › Aðgangur).".into(), true));
+            self.outbox.push(Out::Toast(crate::i18n::t("Skráðu þig inn á BrightSign aðganginn fyrst (BrightIdea › Aðgangur).", "Sign in to the BrightSign account first (BrightIdea › Account).").into(), true));
             self.show_account = true;
             return;
         }
         let n = files.len();
         let ctx = self.ctx.clone();
         self.upload_files(&ctx, files);
-        self.outbox.push(Out::Toast(format!("Hleð {n} skrám upp í efnissafnið…"), false));
+        self.outbox.push(Out::Toast(crate::tf!("Hleð {n} skrám upp í efnissafnið…", "Uploading {n} files to the content library…"), false));
     }
 
     pub fn new(ctx: &egui::Context, store: crate::store::Store, sample_mode: Option<String>) -> Self {
@@ -567,6 +569,7 @@ impl App {
             ctx: ctx.clone(),
             store,
             outbox: Vec::new(),
+            video_files: std::collections::HashMap::new(),
         }
     }
 
@@ -686,11 +689,11 @@ impl App {
             Action::Power(i, on) => {
                 let name = self.players[i].title();
                 let ip = self.players[i].ip.clone();
-                self.record(if on { format!("Kveikt á „{name}“") } else { format!("„{name}“ í biðstöðu") }, vec![undo::Op::Power { ip, on: !on }], None);
+                self.record(if on { crate::tf!("Kveikt á „{name}“", "“{name}” turned on") } else { crate::tf!("„{name}“ í biðstöðu", "“{name}” on standby") }, vec![undo::Op::Power { ip, on: !on }], None);
                 if let Some(d) = &mut self.players[i].display {
                     d.power = if on { "on".into() } else { "standby".into() };
                 }
-                let text = if on { format!("Kveikt á skjánum „{name}“") } else { format!("„{name}“ settur í biðstöðu") };
+                let text = if on { crate::tf!("Kveikt á skjánum „{name}“", "The screen “{name}” is on") } else { crate::tf!("„{name}“ settur í biðstöðu", "“{name}” put on standby") };
                 if self.players[i].display.is_none() && !self.players[i].demo {
                     // No display control on this player: turn the HDMI signal off/on instead
                     // (PUT /v1/video/hdmi/output/0/power-save {enabled}).
@@ -711,7 +714,7 @@ impl App {
                 });
                 if let Some(b) = before.filter(|b| (*b - v).abs() > 0.5) {
                     let (ip, name) = (self.players[i].ip.clone(), self.players[i].title());
-                    self.record(format!("{} á „{name}“ {}%", level.label(), v as i64), vec![undo::Op::Level { ip, level, v: b }], None);
+                    self.record(crate::tf!("{} á „{name}“ {}%", "{} on “{name}” {}%", level.label(), v as i64), vec![undo::Op::Level { ip, level, v: b }], None);
                 }
                 let pl = &mut self.players[i];
                 for d in [&mut pl.display, &mut pl.sent].into_iter().flatten() {
@@ -721,7 +724,7 @@ impl App {
                         Level::Contrast => d.contrast = v,
                     }
                 }
-                let text = format!("{} stillt á {}%", level.label(), v as i64);
+                let text = crate::tf!("{} stillt á {}%", "{} set to {}%", level.label(), v as i64);
                 self.command(ctx, i, "PUT", level.route(), json!({ level.key(): v as i64 }), text, false);
             }
             Action::Output(i, out) => {
@@ -729,19 +732,19 @@ impl App {
                     let before: &'static str = if d.output == "HDMI2" { "HDMI2" } else { "HDMI1" };
                     if before != out {
                         let (ip, name) = (self.players[i].ip.clone(), self.players[i].title());
-                        self.record(format!("Inntak á „{name}“"), vec![undo::Op::Output { ip, out: before }], None);
+                        self.record(crate::tf!("Inntak á „{name}“", "Input on “{name}”"), vec![undo::Op::Output { ip, out: before }], None);
                     }
                 }
                 if let Some(d) = &mut self.players[i].display {
                     d.output = out.into();
                 }
-                let text = if out == "HDMI1" { "Skjárinn sýnir nú efni spilarans".to_string() } else { "Skjárinn sýnir nú HDMI-inntak".to_string() };
+                let text = if out == "HDMI1" { crate::i18n::t("Skjárinn sýnir nú efni spilarans", "The screen now shows the player's content").to_string() } else { crate::i18n::t("Skjárinn sýnir nú HDMI-inntak", "The screen now shows the HDMI input").to_string() };
                 self.command(ctx, i, "PUT", "/v1/display-control/video-output", json!({ "output": out }), text, false);
             }
             Action::Rotate(i) => {
                 {
                     let (ip, name) = (self.players[i].ip.clone(), self.players[i].title());
-                    self.record(format!("Mynd snúið á „{name}“"), vec![undo::Op::Rotate { ip }], None);
+                    self.record(crate::tf!("Mynd snúið á „{name}“", "Picture turned on “{name}”"), vec![undo::Op::Rotate { ip }], None);
                 }
                 // The DWS screen configuration (the original's screenModesApi):
                 // GET /v1/video/screen/modes → [{outputName, screenX, screenY, transform, enabled, videoMode}],
@@ -762,14 +765,14 @@ impl App {
                 self.spawn(ctx, move || {
                     if demo {
                         thread::sleep(Duration::from_millis(350));
-                        return Msg::Done { ip, ok_text: format!("Myndinni á „{name}“ var snúið um 180°"), result: Ok(()), refresh: false };
+                        return Msg::Done { ip, ok_text: crate::tf!("Myndinni á „{name}“ var snúið um 180°", "The picture on “{name}” was turned 180°"), result: Ok(()), refresh: false };
                     }
                     let mut note = String::new();
                     let result = (|| -> Result<bool, String> {
                         let v = target.dws("GET", "/v1/video/screen/modes", None, 15)?;
-                        let list = v.as_array().cloned().ok_or("Spilarinn sagði ekki hvernig skjárinn er stilltur.")?;
+                        let list = v.as_array().cloned().ok_or(crate::i18n::t("Spilarinn sagði ekki hvernig skjárinn er stilltur.", "The player didn't say how the screen is set up."))?;
                         if list.is_empty() {
-                            return Err("Spilarinn fann engan skjá til að snúa.".into());
+                            return Err(crate::i18n::t("Spilarinn fann engan skjá til að snúa.", "The player found no screen to turn.").into());
                         }
                         // Upside down now when the first screen in use is turned 180°.
                         let first = list.iter().find(|s| s.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true)).unwrap_or(&list[0]);
@@ -781,7 +784,7 @@ impl App {
                         // Keep it turned after restarts: the plugin in every presentation the group plays.
                         if new_transform == "180" {
                             if !signed_in || pres.is_empty() {
-                                note = " Skjárinn er ekki í skjáahópi með kynningu í BrightSign aðganginum, svo myndin gæti snúist aftur þegar spilarinn endurræsir sig.".into();
+                                note = crate::i18n::t(" Skjárinn er ekki í skjáahópi með kynningu í BrightSign aðganginum, svo myndin gæti snúist aftur þegar spilarinn endurræsir sig.", " The screen isn't in a screen group with a presentation in the BrightSign account, so the picture may turn back when the player restarts.").into();
                             } else {
                                 let mut failed = Vec::new();
                                 match bsn::session_tokens(&session) {
@@ -795,9 +798,9 @@ impl App {
                                     Err(e) => failed.push(e),
                                 }
                                 note = if failed.is_empty() {
-                                    " Spilarinn endurræsir sig og snúningurinn helst eftir það.".into()
+                                    crate::i18n::t(" Spilarinn endurræsir sig og snúningurinn helst eftir það.", " The player restarts and the turn stays after that.").into()
                                 } else {
-                                    format!(" Ekki tókst að festa snúninginn í kynningunni ({}), svo hann gæti horfið þegar spilarinn endurræsir sig.", failed.join("; "))
+                                    crate::tf!(" Ekki tókst að festa snúninginn í kynningunni ({}), svo hann gæti horfið þegar spilarinn endurræsir sig.", " The turn couldn't be saved in the presentation ({}), so it may go away when the player restarts.", failed.join("; "))
                                 };
                             }
                         }
@@ -815,8 +818,8 @@ impl App {
                         Ok(!flipped)
                     })();
                     let ok_text = match result {
-                        Ok(true) => format!("Myndinni á „{name}“ var snúið um 180°.{note}"),
-                        _ => format!("Myndin á „{name}“ snýr aftur rétt. Spilarinn endurræsir sig."),
+                        Ok(true) => crate::tf!("Myndinni á „{name}“ var snúið um 180°.{note}", "The picture on “{name}” was turned 180°.{note}"),
+                        _ => crate::tf!("Myndin á „{name}“ snýr aftur rétt. Spilarinn endurræsir sig.", "The picture on “{name}” is the right way up again. The player restarts."),
                     };
                     Msg::Done { ip, ok_text, result: result.map(|_| ()), refresh: false }
                 });
@@ -827,14 +830,14 @@ impl App {
                 if !self.players[i].demo {
                     self.players[i].online = None;
                 }
-                self.command(ctx, i, "PUT", "/v1/control/reboot", json!({}), format!("„{name}“ er að endurræsa sig. Það tekur um eina mínútu."), false);
+                self.command(ctx, i, "PUT", "/v1/control/reboot", json!({}), crate::tf!("„{name}“ er að endurræsa sig. Það tekur um eina mínútu.", "“{name}” is restarting. It takes about a minute."), false);
             }
             Action::RestartPresentation(i) => {
                 let p = &mut self.players[i];
                 p.busy += 1;
                 let ip = p.ip.clone();
                 let demo = p.demo;
-                let ok_text = format!("Kynningin á „{}“ var endurræst", p.title());
+                let ok_text = crate::tf!("Kynningin á „{}“ var endurræst", "The presentation on “{}” was restarted", p.title());
                 self.spawn(ctx, move || {
                     let result = if demo {
                         thread::sleep(Duration::from_millis(300));
@@ -855,7 +858,7 @@ impl App {
                 self.spawn(ctx, move || {
                     let result = if demo {
                         thread::sleep(Duration::from_millis(500));
-                        Ok((demo_picture(), "Sýnimynd".to_string(), Vec::new()))
+                        Ok((demo_picture(), crate::i18n::t("Sýnimynd", "Sample picture").to_string(), Vec::new()))
                     } else {
                         take_snapshot(&target)
                     };
@@ -870,15 +873,15 @@ impl App {
                 }
                 let result = if p.demo { Ok(()) } else { net::send_udp(&p.ip, &text) };
                 match result {
-                    Ok(()) => self.toast(format!("Skipunin „{text}“ var send"), ToastKind::Ok),
-                    Err(e) => self.toast(format!("Gat ekki sent skipun: {e}"), ToastKind::Error),
+                    Ok(()) => self.toast(crate::tf!("Skipunin „{text}“ var send", "The command “{text}” was sent"), ToastKind::Ok),
+                    Err(e) => self.toast(crate::tf!("Gat ekki sent skipun: {e}", "Couldn't send the command: {e}"), ToastKind::Error),
                 }
             }
             Action::Remove(i) => {
                 let name = self.players[i].title();
                 self.players.remove(i);
                 self.selected = if self.players.is_empty() { None } else { Some(i.min(self.players.len() - 1)) };
-                self.toast(format!("„{name}“ var fjarlægður af listanum"), ToastKind::Info);
+                self.toast(crate::tf!("„{name}“ var fjarlægður af listanum", "“{name}” was removed from the list"), ToastKind::Info);
             }
             Action::PowerAll(on) => {
                 let n = self.players.len();
@@ -887,7 +890,7 @@ impl App {
                         d.power = if on { "on".into() } else { "standby".into() };
                     }
                     let name = self.players[i].title();
-                    let text = if on { format!("Kveikt á „{name}“") } else { format!("„{name}“ í biðstöðu") };
+                    let text = if on { crate::tf!("Kveikt á „{name}“", "“{name}” turned on") } else { crate::tf!("„{name}“ í biðstöðu", "“{name}” on standby") };
                     let setting = if on { "on" } else { "standby" };
                     self.command(ctx, i, "PUT", "/v1/display-control/power-settings", json!({ "setting": setting }), text, false);
                 }
@@ -900,7 +903,7 @@ impl App {
                     thread::spawn(move || bsn::logout(&t));
                 }
                 self.on_signed_out();
-                self.toast("Þú ert skráð(ur) út af BrightSign aðganginum", ToastKind::Info);
+                self.toast(crate::i18n::t("Þú ert skráð(ur) út af BrightSign aðganginum", "You are signed out of the BrightSign account"), ToastKind::Info);
             }
             Action::ChooseNetwork(name) => {
                 self.account.network = Some(name.clone());
@@ -914,7 +917,7 @@ impl App {
                         self.selected = Some(i);
                         self.refresh(ctx, i);
                         let title = self.players[i].title();
-                        self.toast(format!("„{title}“ bætt á listann"), ToastKind::Ok);
+                        self.toast(crate::tf!("„{title}“ bætt á listann", "“{title}” added to the list"), ToastKind::Ok);
                     }
                 }
             }
@@ -930,7 +933,7 @@ impl App {
                 if self.selected.is_none() && !self.players.is_empty() {
                     self.selected = Some(0);
                 }
-                self.toast(format!("{added} skjám bætt á listann"), ToastKind::Ok);
+                self.toast(crate::tf!("{added} skjám bætt á listann", "{added} screens added to the list"), ToastKind::Ok);
             }
             Action::Search => self.start_search(ctx),
             Action::ToggleTheme => {
@@ -945,7 +948,7 @@ impl App {
                 let p = &self.players[i];
                 if let Some(bytes) = p.snapshot_bytes.clone() {
                     let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
-                    let name = format!("Skjámynd {}", p.title());
+                    let name = crate::tf!("Skjámynd {}", "Snapshot {}", p.title());
                     self.open_viewer(ctx, name.clone(), vec![ViewItem { name, kind: "Image".into(), secs: None, source: Source::Bytes(bytes, ext) }]);
                 }
             }
@@ -984,7 +987,7 @@ impl App {
 
     /// Shows an account error; a sign-in that ran out is dropped so the person can sign in again.
     fn account_failed(&mut self, e: String) {
-        if e.contains("Skráðu þig inn aftur") {
+        if e.contains(crate::i18n::t("Skráðu þig inn aftur", "Sign in again")) {
             if let Ok(mut g) = self.session.lock() {
                 *g = None;
             }
@@ -1159,7 +1162,7 @@ impl App {
                 Msg::Lib(m) => self.on_lib(ctx, m),
                 Msg::UpdateChecked { quiet, result } => match (quiet, result) {
                     (true, Ok(Some(r))) => {
-                        self.toast(format!("Ný útgáfa af BrightIdea ({}) er komin – Hjálp › Leita að uppfærslum", r.version), ToastKind::Info);
+                        self.toast(crate::tf!("Ný útgáfa af BrightIdea ({}) er komin – Hjálp › Leita að uppfærslum", "A new version of BrightIdea ({}) is out – Help › Check for updates", r.version), ToastKind::Info);
                         self.update = Some(UpdateUi::Available(r));
                         self.update_open = false;
                     }
@@ -1196,7 +1199,7 @@ impl App {
                             *slot = None;
                         }
                         if let Err(e) = r {
-                            self.toast(format!("Forskoðun tókst ekki: {e}"), ToastKind::Error);
+                            self.toast(crate::tf!("Forskoðun tókst ekki: {e}", "The preview failed: {e}"), ToastKind::Error);
                         }
                     }
                 },
@@ -1223,8 +1226,8 @@ impl App {
                     self.account.working = false;
                     match r {
                         Ok(t) => {
-                            let who = if t.email.is_empty() { "BrightSign aðganginn".to_string() } else { t.email.clone() };
-                            self.toast(format!("Skráð inn sem {who}"), ToastKind::Ok);
+                            let who = if t.email.is_empty() { crate::i18n::t("BrightSign aðganginn", "the BrightSign account").to_string() } else { t.email.clone() };
+                            self.toast(crate::tf!("Skráð inn sem {who}", "Signed in as {who}"), ToastKind::Ok);
                             if let Ok(mut g) = self.session.lock() {
                                 *g = Some(t.clone());
                             }
@@ -1245,7 +1248,7 @@ impl App {
                                 self.account.network = Some(n);
                                 self.load_cloud_devices(ctx);
                             } else {
-                                self.account.error = Some("Aðgangurinn þinn tilheyrir engu neti á BSN.cloud.".into());
+                                self.account.error = Some(crate::i18n::t("Aðgangurinn þinn tilheyrir engu neti á BSN.cloud.", "Your account doesn't belong to any network on BSN.cloud.").into());
                             }
                         }
                         Err(e) => self.account_failed(e),
@@ -1286,7 +1289,7 @@ impl App {
                                 self.players[i].snapshot = Some(tex);
                                 self.players[i].snapshot_info = info;
                             }
-                            Err(e) => self.toast(format!("Skjámynd tókst ekki: {e}"), ToastKind::Error),
+                            Err(e) => self.toast(crate::tf!("Skjámynd tókst ekki: {e}", "The snapshot failed: {e}"), ToastKind::Error),
                         }
                     }
                 }
@@ -1319,7 +1322,7 @@ impl App {
                 p.description = f.description.clone();
                 let title = p.title();
                 self.players.push(p);
-                self.toast(format!("Fann skjá: {title}"), ToastKind::Info);
+                self.toast(crate::tf!("Fann skjá: {title}", "Found a screen: {title}"), ToastKind::Info);
                 self.players.len() - 1
             }
         };
@@ -1365,58 +1368,57 @@ impl App {
             .frame(egui::Frame::new().fill(c_bg()).inner_margin(egui::Margin::symmetric(8, 5)))
             .show_inside(ui, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.label(RichText::new("▶ BrightIdea").color(c_accent()).strong());
-                    ui.add_space(6.0);
-                    ui.menu_button("Skjáir", |ui| {
-                        if ui.button("Leita að skjám").clicked() {
+                    // (the tab already says BrightIdea: the menus start at the left)
+                    ui.menu_button(crate::i18n::t("Skjáir", "Screens"), |ui| {
+                        if ui.button(crate::i18n::t("Leita að skjám", "Look for screens")).clicked() {
                             actions.push(Action::Search);
                             ui.close_menu();
                         }
-                        if ui.button("Bæta við skjá eftir IP…").clicked() {
+                        if ui.button(crate::i18n::t("Bæta við skjá eftir IP…", "Add a screen by IP…")).clicked() {
                             actions.push(Action::OpenAdd);
                             ui.close_menu();
                         }
-                        if ui.button("Prófa sýniskjá").clicked() {
+                        if ui.button(crate::i18n::t("Prófa sýniskjá", "Try a sample screen")).clicked() {
                             actions.push(Action::AddDemo);
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Hlaða upp skrám í efnissafnið…").clicked() {
+                        if ui.button(crate::i18n::t("Hlaða upp skrám í efnissafnið…", "Upload files to the content library…")).clicked() {
                             ui.close_menu();
-                            if let Some(files) = rfd::FileDialog::new().set_title("Hlaða upp í efnissafnið").pick_files() {
+                            if let Some(files) = rfd::FileDialog::new().set_title(crate::i18n::t("Hlaða upp í efnissafnið", "Upload to the content library")).pick_files() {
                                 self.upload_files(ctx, files);
                             }
                         }
                     });
-                    ui.menu_button("Breyta", |ui| self.edit_menu(ctx, ui));
-                    ui.menu_button("Aðgangur", |ui| {
-                        let label = if self.signed_in() { "Aðgangurinn minn…" } else { "Skrá inn á BrightSign aðganginn…" };
+                    ui.menu_button(crate::i18n::t("Breyta", "Edit"), |ui| self.edit_menu(ctx, ui));
+                    ui.menu_button(crate::i18n::t("Aðgangur", "Account"), |ui| {
+                        let label = if self.signed_in() { crate::i18n::t("Aðgangurinn minn…", "My account…") } else { crate::i18n::t("Skrá inn á BrightSign aðganginn…", "Sign in to the BrightSign account…") };
                         if ui.button(label).clicked() {
                             actions.push(Action::OpenAccount);
                             ui.close_menu();
                         }
-                        if self.signed_in() && ui.button("Skrá út").clicked() {
+                        if self.signed_in() && ui.button(crate::i18n::t("Skrá út", "Sign out")).clicked() {
                             actions.push(Action::Logout);
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button("Hjálp", |ui| {
-                        ui.label(RichText::new(format!("BrightIdea {} – stjórnun á BrightSign skjám", crate::updater::VERSION)).strong());
-                        ui.label(RichText::new("Viðbót í ReelNotes. Nýjar útgáfur: Viðbætur í ReelNotes.").color(c_muted()));
-                        ui.label(RichText::new("Dragðu skrár úr safni ReelNotes á tímalínu kynningar til að hlaða þeim upp,\neða hægrismelltu á þær › Senda í BrightSign efnissafn.").color(c_muted()));
+                    ui.menu_button(crate::i18n::t("Hjálp", "Help"), |ui| {
+                        ui.label(RichText::new(crate::tf!("BrightIdea {} – stjórnun á BrightSign skjám", "BrightIdea {} – BrightSign screen management", crate::updater::VERSION)).strong());
+                        ui.label(RichText::new(crate::i18n::t("Viðbót í ReelNotes. Nýjar útgáfur: Viðbætur í ReelNotes.", "A ReelNotes plugin. New versions: Plugins in ReelNotes.")).color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Dragðu skrár úr safni ReelNotes á tímalínu kynningar til að hlaða þeim upp,\neða hægrismelltu á þær › Senda í BrightSign efnissafn.", "Drag files from the ReelNotes library onto a presentation's timeline to upload them,\nor right-click them › Send to BrightSign content.")).color(c_muted()));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let who = match &self.account.tokens {
                             Some(t) if !t.email.is_empty() => format!("👤 {}", t.email),
-                            Some(_) => "👤 Aðgangurinn minn".to_string(),
-                            None => "👤 Skrá inn".to_string(),
+                            Some(_) => crate::i18n::t("👤 Aðgangurinn minn", "👤 My account").to_string(),
+                            None => crate::i18n::t("👤 Skrá inn", "👤 Sign in").to_string(),
                         };
-                        if ui.add(egui::Button::new(RichText::new(who).color(c_text())).frame(false)).on_hover_text("BrightSign (BSN.cloud) aðgangurinn þinn").clicked() {
+                        if ui.add(egui::Button::new(RichText::new(who).color(c_text())).frame(false)).on_hover_text(crate::i18n::t("BrightSign (BSN.cloud) aðgangurinn þinn", "Your BrightSign (BSN.cloud) account")).clicked() {
                             actions.push(Action::OpenAccount);
                         }
                         if self.searching {
                             ui.spinner();
-                            ui.label(RichText::new("Leita að skjám…").small().color(c_muted()));
+                            ui.label(RichText::new(crate::i18n::t("Leita að skjám…", "Looking for screens…")).small().color(c_muted()));
                         }
                     });
                 });
@@ -1431,14 +1433,14 @@ impl App {
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     let online = self.players.iter().filter(|p| p.online == Some(true)).count();
-                    let mut text = format!("{} skjáir · {online} svara", self.players.len());
+                    let mut text = crate::tf!("{} skjáir · {online} svara", "{} screens · {online} answering", self.players.len());
                     match (&self.account.tokens, &self.account.network) {
                         (Some(_), Some(n)) => text.push_str(&format!(" · BSN.cloud: {n}")),
-                        (Some(_), None) => text.push_str(" · BSN.cloud: innskráð(ur)"),
-                        _ => text.push_str(" · ekki innskráð(ur) á BSN.cloud"),
+                        (Some(_), None) => text.push_str(crate::i18n::t(" · BSN.cloud: innskráð(ur)", " · BSN.cloud: signed in")),
+                        _ => text.push_str(crate::i18n::t(" · ekki innskráð(ur) á BSN.cloud", " · not signed in to BSN.cloud")),
                     }
                     if let Some(n) = self.lib.content.as_ref().map(|c| c.iter().filter(|c| !c.is_folder).count()) {
-                        text.push_str(&format!(" · {n} skrár í efnissafni"));
+                        text.push_str(&crate::tf!(" · {n} skrár í efnissafni", " · {n} files in the content library"));
                     }
                     ui.label(RichText::new(text).small().color(c_muted()));
                     if let Some(t) = self.toasts.last() {
@@ -1458,14 +1460,14 @@ impl App {
             {
                 let soft = c_muted();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Skjáir").size(17.0).color(c_text()));
+                    ui.label(RichText::new(crate::i18n::t("Skjáir", "Screens")).size(17.0).color(c_text()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("➕").on_hover_text("Bæta við skjá eftir IP-tölu").clicked() {
+                        if ui.small_button("➕").on_hover_text(crate::i18n::t("Bæta við skjá eftir IP-tölu", "Add a screen by IP address")).clicked() {
                             actions.push(Action::OpenAdd);
                         }
                         if self.searching {
                             ui.spinner();
-                        } else if ui.small_button("⟳").on_hover_text("Leita að skjám á netinu").clicked() {
+                        } else if ui.small_button("⟳").on_hover_text(crate::i18n::t("Leita að skjám á netinu", "Look for screens on the network")).clicked() {
                             actions.push(Action::Search);
                         }
                     });
@@ -1475,12 +1477,12 @@ impl App {
                 let avail = (ui.available_height() - bottom_h).max(60.0);
                 egui::ScrollArea::vertical().id_salt("screen-list").max_height(avail).auto_shrink([false, true]).show(ui, |ui| {
                     if self.players.is_empty() {
-                        ui.label(RichText::new("Enginn skjár á listanum enn.").color(c_text()));
+                        ui.label(RichText::new(crate::i18n::t("Enginn skjár á listanum enn.", "No screens on the list yet.")).color(c_text()));
                         ui.add_space(4.0);
                         let hint = if self.searching {
-                            "Leita á netinu…"
+                            crate::i18n::t("Leita á netinu…", "Looking on the network…")
                         } else {
-                            "Ýttu á ⟳ til að leita á netinu eða ➕ til að bæta skjá við eftir IP-tölu."
+                            crate::i18n::t("Ýttu á ⟳ til að leita á netinu eða ➕ til að bæta skjá við eftir IP-tölu.", "Press ⟳ to look on the network or ➕ to add a screen by IP address.")
                         };
                         ui.label(RichText::new(hint).size(12.5).color(soft));
                     }
@@ -1510,13 +1512,13 @@ impl App {
                 });
                 if !self.players.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Allir skjáir").small().color(soft));
+                    ui.label(RichText::new(crate::i18n::t("Allir skjáir", "All screens")).small().color(soft));
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 8.0) / 2.0;
-                        if ui.add_sized([w, 28.0], dark_btn("Kveikja á öllum")).clicked() {
+                        if ui.add_sized([w, 28.0], dark_btn(crate::i18n::t("Kveikja á öllum", "Turn all on"))).clicked() {
                             actions.push(Action::PowerAll(true));
                         }
-                        if ui.add_sized([w, 28.0], dark_btn("Slökkva á öllum")).clicked() {
+                        if ui.add_sized([w, 28.0], dark_btn(crate::i18n::t("Slökkva á öllum", "Turn all off"))).clicked() {
                             actions.push(Action::PowerAll(false));
                         }
                     });
@@ -1533,27 +1535,27 @@ impl App {
                 screen_icon(ui, 64.0);
                 ui.add_space(10.0);
                 if self.players.is_empty() {
-                    let title = if self.searching { "Leita að skjám á netinu…" } else { "Engir skjáir fundust enn" };
+                    let title = if self.searching { crate::i18n::t("Leita að skjám á netinu…", "Looking for screens on the network…") } else { crate::i18n::t("Engir skjáir fundust enn", "No screens found yet") };
                     ui.label(RichText::new(title).size(20.0).strong().color(c_text()));
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Skjáir á sama neti birtast sjálfkrafa vinstra megin, og skjáir úr BrightSign aðganginum þegar þú hefur skráð þig inn.").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Skjáir á sama neti birtast sjálfkrafa vinstra megin, og skjáir úr BrightSign aðganginum þegar þú hefur skráð þig inn.", "Screens on the same network appear on the left by themselves, and screens from the BrightSign account once you have signed in.")).color(c_muted()));
                     ui.add_space(14.0);
                     let w = ui.available_width().min(260.0);
-                    if ui.add_sized([w, 40.0], primary_btn("🔍  Leita aftur")).clicked() {
+                    if ui.add_sized([w, 40.0], primary_btn(crate::i18n::t("🔍  Leita aftur", "🔍  Look again"))).clicked() {
                         actions.push(Action::Search);
                     }
                     ui.add_space(6.0);
-                    if ui.add_sized([w, 38.0], secondary_btn("➕  Bæta við eftir IP")).clicked() {
+                    if ui.add_sized([w, 38.0], secondary_btn(crate::i18n::t("➕  Bæta við eftir IP", "➕  Add by IP"))).clicked() {
                         actions.push(Action::OpenAdd);
                     }
                     ui.add_space(6.0);
-                    if ui.add_sized([w, 38.0], secondary_btn("Prófa sýniskjá")).clicked() {
+                    if ui.add_sized([w, 38.0], secondary_btn(crate::i18n::t("Prófa sýniskjá", "Try a sample screen"))).clicked() {
                         actions.push(Action::AddDemo);
                     }
                 } else {
-                    ui.label(RichText::new("Veldu skjá").size(20.0).strong().color(c_text()));
+                    ui.label(RichText::new(crate::i18n::t("Veldu skjá", "Choose a screen")).size(20.0).strong().color(c_text()));
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Smelltu á skjá vinstra megin til að sjá stöðu hans og stjórna honum. Dragðu kynningu yfir skjá til að spila hana þar.").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Smelltu á skjá vinstra megin til að sjá stöðu hans og stjórna honum. Dragðu kynningu yfir skjá til að spila hana þar.", "Click a screen on the left to see its status and control it. Drag a presentation onto a screen to play it there.")).color(c_muted()));
                 }
             });
         });
@@ -1568,7 +1570,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     screen_icon(ui, 92.0);
                     ui.add_space(14.0);
-                    let title = if self.searching { "Leita að skjám á netinu…" } else { "Engir skjáir fundust enn" };
+                    let title = if self.searching { crate::i18n::t("Leita að skjám á netinu…", "Looking for screens on the network…") } else { crate::i18n::t("Engir skjáir fundust enn", "No screens found yet") };
                     ui.label(RichText::new(title).size(24.0).strong().color(c_text()));
                     ui.add_space(8.0);
                     ui.label(
@@ -1584,13 +1586,13 @@ impl App {
                     ui.horizontal(|ui| {
                         let total = 3.0 * 176.0 + 2.0 * 10.0;
                         ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-                        if ui.add_sized([176.0, 42.0], primary_btn("🔍  Leita aftur")).clicked() {
+                        if ui.add_sized([176.0, 42.0], primary_btn(crate::i18n::t("🔍  Leita aftur", "🔍  Look again"))).clicked() {
                             actions.push(Action::Search);
                         }
-                        if ui.add_sized([176.0, 42.0], secondary_btn("➕  Bæta við eftir IP")).clicked() {
+                        if ui.add_sized([176.0, 42.0], secondary_btn(crate::i18n::t("➕  Bæta við eftir IP", "➕  Add by IP"))).clicked() {
                             actions.push(Action::OpenAdd);
                         }
-                        if ui.add_sized([176.0, 42.0], secondary_btn("Prófa sýniskjá")).clicked() {
+                        if ui.add_sized([176.0, 42.0], secondary_btn(crate::i18n::t("Prófa sýniskjá", "Try a sample screen"))).clicked() {
                             actions.push(Action::AddDemo);
                         }
                     });
@@ -1600,9 +1602,9 @@ impl App {
             ui.horizontal(|ui| {
                 let total = 3.0 * 200.0 + 2.0 * 10.0;
                 ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-                step(ui, "1", "Finna", "Skjáir á netinu birtast sjálfkrafa vinstra megin.");
-                step(ui, "2", "Velja", "Smelltu á skjá til að sjá stöðu hans.");
-                step(ui, "3", "Stjórna", "Kveiktu, slökktu, stilltu birtu og hljóð.");
+                step(ui, "1", crate::i18n::t("Finna", "Find"), crate::i18n::t("Skjáir á netinu birtast sjálfkrafa vinstra megin.", "Screens on the network appear on the left by themselves."));
+                step(ui, "2", crate::i18n::t("Velja", "Choose"), crate::i18n::t("Smelltu á skjá til að sjá stöðu hans.", "Click a screen to see its status."));
+                step(ui, "3", crate::i18n::t("Stjórna", "Control"), crate::i18n::t("Kveiktu, slökktu, stilltu birtu og hljóð.", "Turn it on and off, set brightness and sound."));
             });
         });
     }
@@ -1627,7 +1629,7 @@ impl App {
                             ui.add_space(4.0);
                             if p.loading_display || p.busy > 0 {
                                 ui.spinner();
-                            } else if ui.add(secondary_btn("⟳  Uppfæra")).clicked() {
+                            } else if ui.add(secondary_btn(crate::i18n::t("⟳  Uppfæra", "⟳  Refresh"))).clicked() {
                                 actions.push(Action::Refresh(i));
                             }
                         });
@@ -1649,22 +1651,22 @@ impl App {
                         line.push(p.model.clone());
                     }
                     if p.cloud() {
-                        line.push("stýrt í gegnum BSN.cloud".into());
+                        line.push(crate::i18n::t("stýrt í gegnum BSN.cloud", "controlled through BSN.cloud").into());
                     }
                     ui.add(egui::Label::new(RichText::new(line.join("  ·  ")).size(14.0).color(c_muted())).wrap());
                     // Which screen group it is in, and what that group plays now.
                     if group.is_some() || signed_in {
                         ui.add_space(6.0);
                         egui::Grid::new(("screen-group", i)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
-                            ui.label(RichText::new("Skjáahópur").size(13.5).color(c_muted()));
+                            ui.label(RichText::new(crate::i18n::t("Skjáahópur", "Screen group")).size(13.5).color(c_muted()));
                             match &group {
                                 Some(g) => ui.add(egui::Label::new(RichText::new(g).size(14.5).strong().color(c_text())).wrap()),
-                                None => ui.label(RichText::new("Ekki í skjáahópi").size(14.0).color(c_muted())),
+                                None => ui.label(RichText::new(crate::i18n::t("Ekki í skjáahópi", "Not in a screen group")).size(14.0).color(c_muted())),
                             };
                             ui.end_row();
                             if group.is_some() {
-                                ui.label(RichText::new("Í gangi").size(13.5).color(c_muted()));
-                                let on = !playing.starts_with("Ekkert") && playing != "Óþekkt" && !playing.starts_with("Sæki");
+                                ui.label(RichText::new(crate::i18n::t("Í gangi", "Playing")).size(13.5).color(c_muted()));
+                                let on = !["Ekkert", "Nothing", "Sæki", "Loading"].iter().any(|w| playing.starts_with(w)) && playing != "Óþekkt" && playing != "Unknown";
                                 ui.add(egui::Label::new(RichText::new(if on { format!("▶  {playing}") } else { playing.clone() }).size(14.5).strong().color(if on { c_green() } else { c_muted() })).wrap());
                                 ui.end_row();
                             }
@@ -1677,7 +1679,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if p.loading_display || p.busy > 0 {
                         ui.spinner();
-                    } else if ui.add(secondary_btn("⟳  Uppfæra")).clicked() {
+                    } else if ui.add(secondary_btn(crate::i18n::t("⟳  Uppfæra", "⟳  Refresh"))).clicked() {
                         actions.push(Action::Refresh(i));
                     }
                 });
@@ -1693,33 +1695,33 @@ impl App {
             // Power
             card().show(ui, |ui| {
                 ui.set_width(inner);
-                section_title(ui, "Skjárinn", "Kveiktu á skjánum eða settu hann í biðstöðu.");
+                section_title(ui, crate::i18n::t("Skjárinn", "The screen"), crate::i18n::t("Kveiktu á skjánum eða settu hann í biðstöðu.", "Turn the screen on or put it on standby."));
                 ui.add_space(10.0);
                 let is_on = p.display.as_ref().map(|d| d.power != "standby").or(p.hdmi_off.map(|off| !off));
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 10.0) / 2.0;
-                    if ui.add_sized([w, 40.0], big_toggle("Kveikt", is_on == Some(true), c_green(), c_green_soft())).clicked() {
+                    if ui.add_sized([w, 40.0], big_toggle(crate::i18n::t("Kveikt", "On"), is_on == Some(true), c_green(), c_green_soft())).clicked() {
                         actions.push(Action::Power(i, true));
                     }
-                    if ui.add_sized([w, 40.0], big_toggle("Biðstaða", is_on == Some(false), c_orange(), c_orange_soft())).clicked() {
+                    if ui.add_sized([w, 40.0], big_toggle(crate::i18n::t("Biðstaða", "Standby"), is_on == Some(false), c_orange(), c_orange_soft())).clicked() {
                         actions.push(Action::Power(i, false));
                     }
                 });
                 if p.display.is_none() {
                     ui.add_space(8.0);
                     if p.loading_display {
-                        ui.label(RichText::new("Sæki stöðu skjásins…").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Sæki stöðu skjásins…", "Loading the screen's status…")).color(c_muted()));
                     } else if let Some(e) = &p.display_error {
-                        ui.label(RichText::new(format!("Næ ekki í stöðu skjásins: {e}")).color(c_red()).size(13.0));
+                        ui.label(RichText::new(crate::tf!("Næ ekki í stöðu skjásins: {e}", "Can't get the screen's status: {e}")).color(c_red()).size(13.0));
                         let hint = if !signed_in && !p.serial.is_empty() && p.online != Some(true) {
-                            "Þessi skjár er ekki á sama neti og tölvan. Skráðu þig inn á BrightSign aðganginn (efst til hægri) til að stjórna honum í gegnum BSN.cloud."
-                        } else if e.contains("styður ekki") {
-                            "Þessi spilari stýrir ekki skjánum sjálfur. Kveikt / Biðstaða kveikir og slekkur á HDMI-merkinu til skjásins, svo hann fer í biðstöðu. Birta og hljóð stillast á skjánum sjálfum."
+                            crate::i18n::t("Þessi skjár er ekki á sama neti og tölvan. Skráðu þig inn á BrightSign aðganginn (efst til hægri) til að stjórna honum í gegnum BSN.cloud.", "This screen isn't on the same network as the computer. Sign in to the BrightSign account (top right) to control it through BSN.cloud.")
+                        } else if e.contains(crate::i18n::t("styður ekki", "not supported")) {
+                            crate::i18n::t("Þessi spilari stýrir ekki skjánum sjálfur. Kveikt / Biðstaða kveikir og slekkur á HDMI-merkinu til skjásins, svo hann fer í biðstöðu. Birta og hljóð stillast á skjánum sjálfum.", "This player doesn't control the screen itself. On / Standby turns the HDMI signal to the screen on and off, so it goes on standby. Brightness and sound are set on the screen itself.")
                         } else {
-                            "Stilling birtu, hljóðs og inntaks virkar á skjám með innbyggðum BrightSign spilara. Endurræsing og skjámynd virka samt."
+                            crate::i18n::t("Stilling birtu, hljóðs og inntaks virkar á skjám með innbyggðum BrightSign spilara. Endurræsing og skjámynd virka samt.", "Brightness, sound and input work on screens with a built-in BrightSign player. Restarting and snapshots still work.")
                         };
                         ui.label(RichText::new(hint).color(c_muted()).size(13.0));
-                        if !signed_in && !p.serial.is_empty() && p.online != Some(true) && ui.add(primary_btn("👤  Skrá inn")).clicked() {
+                        if !signed_in && !p.serial.is_empty() && p.online != Some(true) && ui.add(primary_btn(crate::i18n::t("👤  Skrá inn", "👤  Sign in"))).clicked() {
                             actions.push(Action::OpenAccount);
                         }
                     }
@@ -1729,7 +1731,7 @@ impl App {
             // Picture and sound
             card().show(ui, |ui| {
                 ui.set_width(inner);
-                section_title(ui, "Mynd og hljóð", "Dragðu sleðann – breytingin fer strax á skjáinn.");
+                section_title(ui, crate::i18n::t("Mynd og hljóð", "Picture and sound"), crate::i18n::t("Dragðu sleðann – breytingin fer strax á skjáinn.", "Drag the slider – the change goes to the screen at once."));
                 ui.add_space(10.0);
                 let enabled = p.display.is_some();
                 let mut d = p.display.clone().unwrap_or_default();
@@ -1745,16 +1747,16 @@ impl App {
                     pd.volume = d.volume;
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("Hvað á skjárinn að sýna?").strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("Hvað á skjárinn að sýna?", "What should the screen show?")).strong().color(c_text()));
                 ui.add_space(2.0);
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 10.0) / 2.0;
                         let out = d.output.to_ascii_uppercase();
-                        if ui.add_sized([w, 44.0], choice_btn("Efni spilarans", out == "HDMI1")).clicked() {
+                        if ui.add_sized([w, 44.0], choice_btn(crate::i18n::t("Efni spilarans", "The player's content"), out == "HDMI1")).clicked() {
                             actions.push(Action::Output(i, "HDMI1"));
                         }
-                        if ui.add_sized([w, 44.0], choice_btn("HDMI-inntak", out == "HDMI2")).clicked() {
+                        if ui.add_sized([w, 44.0], choice_btn(crate::i18n::t("HDMI-inntak", "HDMI input"), out == "HDMI2")).clicked() {
                             actions.push(Action::Output(i, "HDMI2"));
                         }
                     });
@@ -1765,11 +1767,11 @@ impl App {
         let right = |ui: &mut egui::Ui, p: &mut Player, actions: &mut Vec<Action>| {
             card().show(ui, |ui| {
                 ui.set_width(inner);
-                section_title(ui, "Hvað er á skjánum?", "Taktu mynd af því sem skjárinn sýnir núna.");
+                section_title(ui, crate::i18n::t("Hvað er á skjánum?", "What is on the screen?"), crate::i18n::t("Taktu mynd af því sem skjárinn sýnir núna.", "Take a picture of what the screen shows now."));
                 ui.add_space(10.0);
                 let h = (inner * 9.0 / 16.0).min(240.0);
                 let (rect, snap_resp) = ui.allocate_exact_size(Vec2::new(inner, h), egui::Sense::click());
-                if p.snapshot.is_some() && snap_resp.on_hover_text("Smelltu til að sjá stærra").on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
+                if p.snapshot.is_some() && snap_resp.on_hover_text(crate::i18n::t("Smelltu til að sjá stærra", "Click to see it larger")).on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
                     actions.push(Action::PreviewSnapshot(i));
                 }
                 ui.painter().rect_filled(rect, CornerRadius::same(10), pick((10, 13, 19), (30, 36, 50)));
@@ -1779,7 +1781,7 @@ impl App {
                     let img_rect = egui::Rect::from_center_size(rect.center(), size * scale);
                     ui.painter().image(tex.id(), img_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 } else {
-                    let text = if p.snapshot_loading { "Tek mynd…" } else { "Engin mynd enn" };
+                    let text = if p.snapshot_loading { crate::i18n::t("Tek mynd…", "Taking a picture…") } else { crate::i18n::t("Engin mynd enn", "No picture yet") };
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(16.0), Color32::from_rgb(170, 180, 200));
                 }
                 if !p.snapshot_info.is_empty() {
@@ -1787,15 +1789,15 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!p.snapshot_loading, |ui| {
-                    if ui.add_sized([inner, 40.0], primary_btn("📷  Taka skjámynd")).clicked() {
+                    if ui.add_sized([inner, 40.0], primary_btn(crate::i18n::t("📷  Taka skjámynd", "📷  Take a snapshot"))).clicked() {
                         actions.push(Action::Snapshot(i));
                     }
                 });
                 ui.add_space(6.0);
                 // Turn the picture upside down (a screen hung the other way round); pressing again turns it back.
                 if ui
-                    .add_sized([inner, 38.0], secondary_btn("⟳  Snúa mynd um 180°"))
-                    .on_hover_text("Snýr öllu sem skjárinn sýnir á hvolf, t.d. ef sjónvarpið er hengt upp öfugt, og það helst eftir endurræsingu. Spilarinn endurræsir sig (um eina mínútu). Ýttu aftur til að snúa til baka.")
+                    .add_sized([inner, 38.0], secondary_btn(crate::i18n::t("⟳  Snúa mynd um 180°", "⟳  Turn picture 180°")))
+                    .on_hover_text(crate::i18n::t("Snýr öllu sem skjárinn sýnir á hvolf, t.d. ef sjónvarpið er hengt upp öfugt, og það helst eftir endurræsingu. Spilarinn endurræsir sig (um eina mínútu). Ýttu aftur til að snúa til baka.", "Turns everything the screen shows upside down, e.g. when the TV hangs upside down, and it stays after a restart. The player restarts (about a minute). Press again to turn it back."))
                     .clicked()
                 {
                     actions.push(Action::Rotate(i));
@@ -1804,7 +1806,7 @@ impl App {
             ui.add_space(12.0);
             card().show(ui, |ui| {
                 ui.set_width(inner);
-                section_title(ui, "Ef eitthvað er að", "Prófaðu fyrst að endurræsa kynninguna.");
+                section_title(ui, crate::i18n::t("Ef eitthvað er að", "If something is wrong"), crate::i18n::t("Prófaðu fyrst að endurræsa kynninguna.", "First try restarting the presentation."));
                 ui.add_space(10.0);
                 // Side by side when there is room, one above the other in the narrow column.
                 let stacked = inner < 440.0;
@@ -1813,13 +1815,13 @@ impl App {
                     let w = if stacked { inner } else { (ui.available_width() - 10.0) / 2.0 };
                     let local = !p.cloud();
                     let r = ui
-                        .add_enabled_ui(local, |ui| ui.add_sized([w, 42.0], secondary_btn("⟲  Endurræsa kynningu")))
+                        .add_enabled_ui(local, |ui| ui.add_sized([w, 42.0], secondary_btn(crate::i18n::t("⟲  Endurræsa kynningu", "⟲  Restart presentation"))))
                         .inner
-                        .on_disabled_hover_text("Virkar aðeins þegar skjárinn er á sama neti og tölvan.");
+                        .on_disabled_hover_text(crate::i18n::t("Virkar aðeins þegar skjárinn er á sama neti og tölvan.", "Only works when the screen is on the same network as the computer."));
                     if r.clicked() {
                         actions.push(Action::RestartPresentation(i));
                     }
-                    if ui.add_sized([w, 42.0], danger_btn("Endurræsa spilara")).clicked() {
+                    if ui.add_sized([w, 42.0], danger_btn(crate::i18n::t("Endurræsa spilara", "Restart player"))).clicked() {
                         actions.push(Action::AskReboot(i));
                     }
                 });
@@ -1827,19 +1829,19 @@ impl App {
             ui.add_space(12.0);
             card().show(ui, |ui| {
                 ui.set_width(inner);
-                section_title(ui, "Senda skipun", "Sendir texta á kynninguna, t.d. til að skipta um efni.");
+                section_title(ui, crate::i18n::t("Senda skipun", "Send a command"), crate::i18n::t("Sendir texta á kynninguna, t.d. til að skipta um efni.", "Sends text to the presentation, e.g. to change what it shows."));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let resp = ui.add_sized(
                         [ui.available_width() - 98.0, 36.0],
-                        egui::TextEdit::singleline(&mut p.udp_text).hint_text("t.d. naesta eða tilbod"),
+                        egui::TextEdit::singleline(&mut p.udp_text).hint_text(crate::i18n::t("t.d. naesta eða tilbod", "e.g. naesta or tilbod")),
                     );
                     let enter = resp.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
                     let local = !p.cloud();
                     let r = ui
-                        .add_enabled_ui(local, |ui| ui.add_sized([88.0, 36.0], primary_btn("Senda")))
+                        .add_enabled_ui(local, |ui| ui.add_sized([88.0, 36.0], primary_btn(crate::i18n::t("Senda", "Send"))))
                         .inner
-                        .on_disabled_hover_text("Skipanir virka aðeins þegar skjárinn er á sama neti og tölvan.");
+                        .on_disabled_hover_text(crate::i18n::t("Skipanir virka aðeins þegar skjárinn er á sama neti og tölvan.", "Commands only work when the screen is on the same network as the computer."));
                     if local && (r.clicked() || enter) {
                         actions.push(Action::Udp(i));
                     }
@@ -1870,7 +1872,7 @@ impl App {
         ui.add_space(12.0);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::CollapsingHeader::new(RichText::new("Nánar um spilarann og lykilorð").strong().color(c_text()))
+            egui::CollapsingHeader::new(RichText::new(crate::i18n::t("Nánar um spilarann og lykilorð", "More about the player and password")).strong().color(c_text()))
                 .id_salt(("more", i))
                 .show(ui, |ui| {
                     egui::Grid::new(("info", i)).num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
@@ -1879,13 +1881,13 @@ impl App {
                             ui.label(RichText::new(if v.is_empty() { "—" } else { v }).color(c_text()));
                             ui.end_row();
                         };
-                        row(ui, "Raðnúmer", &p.serial);
-                        row(ui, "Gerð", &p.model);
-                        row(ui, "Hugbúnaður", &p.firmware);
-                        row(ui, "Kynning í gangi", &p.presentation);
-                        row(ui, "Í gangi í", &p.uptime);
+                        row(ui, crate::i18n::t("Raðnúmer", "Serial number"), &p.serial);
+                        row(ui, crate::i18n::t("Gerð", "Model"), &p.model);
+                        row(ui, crate::i18n::t("Hugbúnaður", "Firmware"), &p.firmware);
+                        row(ui, crate::i18n::t("Kynning í gangi", "Running presentation"), &p.presentation);
+                        row(ui, crate::i18n::t("Í gangi í", "Running for"), &p.uptime);
                         if !p.demo {
-                            row(ui, "IP-tala", &p.ip);
+                            row(ui, crate::i18n::t("IP-tala", "IP address"), &p.ip);
                         }
                     });
                     ui.add_space(10.0);
@@ -1898,19 +1900,19 @@ impl App {
                         ui.add_space(8.0);
                     }
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Nafn á skjá").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Nafn á skjá", "Screen name")).color(c_muted()));
                         ui.add_sized([220.0, 28.0], egui::TextEdit::singleline(&mut p.name));
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Notandi").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Notandi", "User")).color(c_muted()));
                         ui.add_sized([120.0, 28.0], egui::TextEdit::singleline(&mut p.user));
-                        ui.label(RichText::new("Lykilorð").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Lykilorð", "Password")).color(c_muted()));
                         ui.add_sized([180.0, 28.0], egui::TextEdit::singleline(&mut p.password).password(!p.show_password));
-                        ui.checkbox(&mut p.show_password, "Sýna");
+                        ui.checkbox(&mut p.show_password, crate::i18n::t("Sýna", "Show"));
                     });
-                    ui.label(RichText::new("Sjálfgefið lykilorð er raðnúmer spilarans.").size(12.0).color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Sjálfgefið lykilorð er raðnúmer spilarans.", "The default password is the player's serial number.")).size(12.0).color(c_muted()));
                     ui.add_space(8.0);
-                    if ui.add(secondary_btn("Fjarlægja af listanum")).clicked() {
+                    if ui.add(secondary_btn(crate::i18n::t("Fjarlægja af listanum", "Remove from the list"))).clicked() {
                         actions.push(Action::Remove(i));
                     }
                 });
@@ -1927,9 +1929,9 @@ impl App {
         modal(ctx, "account", |ui| {
             ui.set_width(560.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("BrightSign aðgangurinn").size(20.0).strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("BrightSign aðgangurinn", "The BrightSign account")).size(20.0).strong().color(c_text()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(secondary_btn("Loka")).clicked() {
+                    if ui.add(secondary_btn(crate::i18n::t("Loka", "Close"))).clicked() {
                         close = true;
                     }
                 });
@@ -1948,27 +1950,27 @@ impl App {
                     if acc.waiting {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Kláraðu innskráninguna í glugganum sem opnaðist…").color(c_text()));
+                            ui.label(RichText::new(crate::i18n::t("Kláraðu innskráninguna í glugganum sem opnaðist…", "Finish signing in in the window that opened…")).color(c_text()));
                         });
                     } else if acc.working {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Skrái inn…").color(c_text()));
+                            ui.label(RichText::new(crate::i18n::t("Skrái inn…", "Signing in…")).color(c_text()));
                         });
-                    } else if ui.add_sized([200.0, 42.0], primary_btn("Skrá inn")).clicked() {
+                    } else if ui.add_sized([200.0, 42.0], primary_btn(crate::i18n::t("Skrá inn", "Sign in"))).clicked() {
                         actions.push(Action::Login);
                     }
                 }
                 Some(t) => {
-                    let who = if t.email.is_empty() { "BrightSign aðganginn".to_string() } else { t.email.clone() };
+                    let who = if t.email.is_empty() { crate::i18n::t("BrightSign aðganginn", "the BrightSign account").to_string() } else { t.email.clone() };
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Skráð inn sem").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Skráð inn sem", "Signed in as")).color(c_muted()));
                         ui.label(RichText::new(who).strong().color(c_text()));
                     });
                     ui.add_space(8.0);
                     if !acc.networks.is_empty() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Net").color(c_muted()));
+                            ui.label(RichText::new(crate::i18n::t("Net", "Network")).color(c_muted()));
                             let current = acc.network.clone().unwrap_or_default();
                             egui::ComboBox::from_id_salt("bsn-network").width(300.0).selected_text(current.clone()).show_ui(ui, |ui| {
                                 for n in &acc.networks {
@@ -1983,11 +1985,11 @@ impl App {
                     if acc.working {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Sæki skjáina úr aðganginum…").color(c_text()));
+                            ui.label(RichText::new(crate::i18n::t("Sæki skjáina úr aðganginum…", "Loading the screens from the account…")).color(c_text()));
                         });
                     } else if acc.loaded_devices {
                         let n = acc.devices.len();
-                        ui.label(RichText::new(format!("Skjáir í aðganginum: {n}")).strong().color(c_text()));
+                        ui.label(RichText::new(crate::tf!("Skjáir í aðganginum: {n}", "Screens in the account: {n}")).strong().color(c_text()));
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                             for (k, d) in acc.devices.iter().enumerate() {
@@ -2000,17 +2002,17 @@ impl App {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
-                                                let name = if d.name.is_empty() { format!("Spilari {}", d.serial) } else { d.name.clone() };
+                                                let name = if d.name.is_empty() { crate::tf!("Spilari {}", "Player {}", d.serial) } else { d.name.clone() };
                                                 ui.label(RichText::new(name).strong().color(c_text()));
-                                                let ip = d.local_ip.clone().unwrap_or_else(|| "IP-tala óþekkt".into());
+                                                let ip = d.local_ip.clone().unwrap_or_else(|| crate::i18n::t("IP-tala óþekkt", "IP address unknown").into());
                                                 let mut parts = vec![d.serial.clone(), d.model.clone(), ip];
                                                 parts.retain(|s| !s.is_empty());
                                                 ui.label(RichText::new(parts.join("  ·  ")).size(12.5).color(c_muted()));
                                             });
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 if known.contains(&d.serial) {
-                                                    ui.label(RichText::new("✔ Á listanum").color(c_green()));
-                                                } else if ui.add(secondary_btn("Bæta við")).clicked() {
+                                                    ui.label(RichText::new(crate::i18n::t("✔ Á listanum", "✔ On the list")).color(c_green()));
+                                                } else if ui.add(secondary_btn(crate::i18n::t("Bæta við", "Add"))).clicked() {
                                                     actions.push(Action::AddCloud(k));
                                                 }
                                                 if !d.health.is_empty() {
@@ -2025,13 +2027,13 @@ impl App {
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if acc.loaded_devices && !acc.devices.is_empty() && ui.add_sized([200.0, 38.0], primary_btn("Bæta öllum á listann")).clicked() {
+                        if acc.loaded_devices && !acc.devices.is_empty() && ui.add_sized([200.0, 38.0], primary_btn(crate::i18n::t("Bæta öllum á listann", "Add all to the list"))).clicked() {
                             actions.push(Action::AddAllCloud);
                         }
-                        if ui.add_sized([110.0, 38.0], secondary_btn("⟳  Uppfæra")).clicked() {
+                        if ui.add_sized([110.0, 38.0], secondary_btn(crate::i18n::t("⟳  Uppfæra", "⟳  Refresh"))).clicked() {
                             actions.push(Action::LoadCloudDevices);
                         }
-                        if ui.add_sized([110.0, 38.0], danger_btn("Skrá út")).clicked() {
+                        if ui.add_sized([110.0, 38.0], danger_btn(crate::i18n::t("Skrá út", "Sign out"))).clicked() {
                             actions.push(Action::Logout);
                         }
                     });
@@ -2066,28 +2068,28 @@ impl App {
         let mut again = false;
         modal(ctx, "update", |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new("Uppfærslur").size(18.0).strong().color(c_text()));
-            ui.label(RichText::new(format!("Þú ert með BrightIdea {}.", crate::updater::VERSION)).color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Uppfærslur", "Updates")).size(18.0).strong().color(c_text()));
+            ui.label(RichText::new(crate::tf!("Þú ert með BrightIdea {}.", "You have BrightIdea {}.", crate::updater::VERSION)).color(c_muted()));
             ui.add_space(10.0);
             match &state {
                 UpdateUi::Checking => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Athuga hvort ný útgáfa er komin á GitHub…");
+                        ui.label(crate::i18n::t("Athuga hvort ný útgáfa er komin á GitHub…", "Checking GitHub for a new version…"));
                     });
                 }
                 UpdateUi::UpToDate => {
-                    ui.label(RichText::new("✔  Þú ert með nýjustu útgáfuna.").color(c_green()));
+                    ui.label(RichText::new(crate::i18n::t("✔  Þú ert með nýjustu útgáfuna.", "✔  You have the newest version.")).color(c_green()));
                 }
                 UpdateUi::Failed(e) => {
                     ui.label(RichText::new(e).color(c_red()));
                     ui.add_space(6.0);
-                    if ui.add(secondary_btn("Reyna aftur")).clicked() {
+                    if ui.add(secondary_btn(crate::i18n::t("Reyna aftur", "Try again"))).clicked() {
                         again = true;
                     }
                 }
                 UpdateUi::Available(r) => {
-                    ui.label(RichText::new(format!("Ný útgáfa er komin: BrightIdea {}", r.version)).strong().color(c_text()));
+                    ui.label(RichText::new(crate::tf!("Ný útgáfa er komin: BrightIdea {}", "A new version is out: BrightIdea {}", r.version)).strong().color(c_text()));
                     if !r.notes.is_empty() {
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
@@ -2095,19 +2097,19 @@ impl App {
                         });
                     }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("BrightIdea lokast á meðan uppfærslan er sett upp og opnast svo aftur.").small().color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("BrightIdea lokast á meðan uppfærslan er sett upp og opnast svo aftur.", "BrightIdea closes while the update is installed and then opens again.")).small().color(c_muted()));
                     ui.add_space(6.0);
-                    if ui.add_sized([260.0, 32.0], primary_btn(&format!("⬇  Sækja og setja upp ({})", library_ui::size_text(r.size)))).clicked() {
+                    if ui.add_sized([260.0, 32.0], primary_btn(&crate::tf!("⬇  Sækja og setja upp ({})", "⬇  Download and install ({})", library_ui::size_text(r.size)))).clicked() {
                         start = Some(r.clone());
                     }
                 }
                 UpdateUi::Downloading(r, f) => {
-                    ui.label(format!("Sæki BrightIdea {}…", r.version));
+                    ui.label(crate::tf!("Sæki BrightIdea {}…", "Downloading BrightIdea {}…", r.version));
                     ui.add(egui::ProgressBar::new(*f).show_percentage());
                 }
             }
             ui.add_space(10.0);
-            if !matches!(state, UpdateUi::Downloading(..)) && ui.add(secondary_btn("Loka")).clicked() {
+            if !matches!(state, UpdateUi::Downloading(..)) && ui.add(secondary_btn(crate::i18n::t("Loka", "Close"))).clicked() {
                 close = true;
             }
         });
@@ -2140,16 +2142,16 @@ impl App {
             let name = self.players.get(i).map(|p| p.title()).unwrap_or_default();
             let mut close = false;
             modal(ctx, "reboot", |ui| {
-                ui.label(RichText::new("Endurræsa spilara?").size(20.0).strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("Endurræsa spilara?", "Restart the player?")).size(20.0).strong().color(c_text()));
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("„{name}“ verður svartur í um eina mínútu á meðan hann ræsir sig aftur.")).color(c_muted()));
+                ui.label(RichText::new(crate::tf!("„{name}“ verður svartur í um eina mínútu á meðan hann ræsir sig aftur.", "“{name}” goes black for about a minute while it starts again.")).color(c_muted()));
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
-                    if ui.add_sized([150.0, 38.0], danger_btn("Já, endurræsa")).clicked() {
+                    if ui.add_sized([150.0, 38.0], danger_btn(crate::i18n::t("Já, endurræsa", "Yes, restart"))).clicked() {
                         actions.push(Action::Reboot(i));
                         close = true;
                     }
-                    if ui.add_sized([110.0, 38.0], secondary_btn("Hætta við")).clicked() {
+                    if ui.add_sized([110.0, 38.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                         close = true;
                     }
                 });
@@ -2163,19 +2165,19 @@ impl App {
         let mut close_add = false;
         if let Some(d) = &mut self.add_dialog {
             modal(ctx, "add", |ui| {
-                ui.label(RichText::new("Bæta við skjá").size(20.0).strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("Bæta við skjá", "Add a screen")).size(20.0).strong().color(c_text()));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Sláðu inn IP-tölu spilarans. Hún sést á skjánum þegar hann ræsir sig.").color(c_muted()));
+                ui.label(RichText::new(crate::i18n::t("Sláðu inn IP-tölu spilarans. Hún sést á skjánum þegar hann ræsir sig.", "Type the player's IP address. It shows on the screen when the player starts.")).color(c_muted()));
                 ui.add_space(12.0);
                 egui::Grid::new("addgrid").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-                    ui.label("IP-tala");
+                    ui.label(crate::i18n::t("IP-tala", "IP address"));
                     ui.add_sized([240.0, 30.0], egui::TextEdit::singleline(&mut d.ip).hint_text("t.d. 192.168.1.50"));
                     ui.end_row();
-                    ui.label("Nafn (val)");
-                    ui.add_sized([240.0, 30.0], egui::TextEdit::singleline(&mut d.name).hint_text("t.d. Skjár í anddyri"));
+                    ui.label(crate::i18n::t("Nafn (val)", "Name (optional)"));
+                    ui.add_sized([240.0, 30.0], egui::TextEdit::singleline(&mut d.name).hint_text(crate::i18n::t("t.d. Skjár í anddyri", "e.g. Lobby screen")));
                     ui.end_row();
-                    ui.label("Lykilorð (val)");
-                    ui.add_sized([240.0, 30.0], egui::TextEdit::singleline(&mut d.password).password(true).hint_text("raðnúmer spilarans"));
+                    ui.label(crate::i18n::t("Lykilorð (val)", "Password (optional)"));
+                    ui.add_sized([240.0, 30.0], egui::TextEdit::singleline(&mut d.password).password(true).hint_text(crate::i18n::t("raðnúmer spilarans", "the player's serial number")));
                     ui.end_row();
                 });
                 if let Some(e) = &d.error {
@@ -2184,15 +2186,15 @@ impl App {
                 }
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui.add_sized([130.0, 38.0], primary_btn("Bæta við")).clicked() {
+                    if ui.add_sized([130.0, 38.0], primary_btn(crate::i18n::t("Bæta við", "Add"))).clicked() {
                         let ip = d.ip.trim().to_string();
                         if ip.is_empty() || ip.contains(' ') {
-                            d.error = Some("Þetta lítur ekki út eins og IP-tala.".into());
+                            d.error = Some(crate::i18n::t("Þetta lítur ekki út eins og IP-tala.", "This doesn't look like an IP address.").into());
                         } else {
                             add = Some((ip, d.name.trim().to_string(), d.password.clone()));
                         }
                     }
-                    if ui.add_sized([110.0, 38.0], secondary_btn("Hætta við")).clicked() {
+                    if ui.add_sized([110.0, 38.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                         close_add = true;
                     }
                 });
@@ -2320,6 +2322,7 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs(2));
         // Files dragged from ReelNotes' library (onto a presentation's timeline or its content).
         set_host_drag(ctx, host.dragged_files());
+        set_video_slot(ctx, None);
 
         let mut actions = Vec::new();
         // BrightIdea's own menus and status line, inside the tab.
@@ -2334,11 +2337,11 @@ impl App {
             let r = egui::Rect::from_center_size(screen.center(), Vec2::new(520.0, 150.0));
             painter.rect_filled(r, CornerRadius::same(14), c_card());
             painter.rect_stroke(r, CornerRadius::same(14), Stroke::new(2.0_f32, c_accent()), egui::StrokeKind::Inside);
-            painter.text(r.center() - Vec2::new(0.0, 18.0), egui::Align2::CENTER_CENTER, "Slepptu til að hlaða upp", egui::FontId::proportional(22.0), c_text());
+            painter.text(r.center() - Vec2::new(0.0, 18.0), egui::Align2::CENTER_CENTER, crate::i18n::t("Slepptu til að hlaða upp", "Drop to upload"), egui::FontId::proportional(22.0), c_text());
             painter.text(
                 r.center() + Vec2::new(0.0, 20.0),
                 egui::Align2::CENTER_CENTER,
-                format!("í möppuna {folder} – skrár með sama nafni eru yfirskrifaðar"),
+                crate::tf!("í möppuna {folder} – skrár með sama nafni eru yfirskrifaðar", "into the folder {folder} – files with the same name are replaced"),
                 egui::FontId::proportional(14.0),
                 c_muted(),
             );
@@ -2392,6 +2395,8 @@ impl App {
                     });
                 });
             });
+        // a BSN.cloud video on the timeline: played by ReelNotes in the player's place
+        self.timeline_video(ctx, ui, host);
         if host_drag_taken(ctx) {
             let _ = host.take_dragged_files();
         }
@@ -2456,6 +2461,12 @@ impl App {
         for a in actions {
             self.apply(ctx, a);
         }
+        // A drag ends when the button is let go. egui ends drags in ReelNotes' copy of its code,
+        // which doesn't see the drags started here (screens, presentations, content files): end
+        // them here, after the drop targets above had their turn, or the next drag goes wrong.
+        if ctx.input(|i| i.pointer.any_released() || !i.pointer.any_down()) {
+            egui::DragAndDrop::clear_payload(ctx);
+        }
     }
 
     /// Saves the settings (ReelNotes is closing; also after changes).
@@ -2488,7 +2499,7 @@ fn run_login_window(url: &str) -> Msg {
     use std::process::{Command, Stdio};
     let exe = crate::helper_exe();
     if !exe.is_file() {
-        return Msg::LoginClosed(Some(format!("Innskráningarforritið fannst ekki ({}).", exe.display())));
+        return Msg::LoginClosed(Some(crate::tf!("Innskráningarforritið fannst ekki ({}).", "The sign-in program wasn't found ({}).", exe.display())));
     }
     let mut cmd = Command::new(exe);
     cmd.arg("--bsn-login").arg(url).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -2499,7 +2510,7 @@ fn run_login_window(url: &str) -> Msg {
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return Msg::LoginClosed(Some(format!("Gat ekki opnað innskráningu: {e}"))),
+        Err(e) => return Msg::LoginClosed(Some(crate::tf!("Gat ekki opnað innskráningu: {e}", "Couldn't open the sign-in: {e}"))),
     };
     let mut result = Msg::LoginClosed(None);
     if let Some(out) = child.stdout.take() {
@@ -2509,8 +2520,8 @@ fn run_login_window(url: &str) -> Msg {
                 break;
             }
             if let Some(e) = line.strip_prefix("ERROR ") {
-                result = Msg::LoginClosed(Some(format!(
-                    "Innskráningarglugginn opnaðist ekki ({e}). Hann þarf Microsoft Edge WebView2, sem fylgir Windows 10 og 11."
+                result = Msg::LoginClosed(Some(crate::tf!(
+                    "Innskráningarglugginn opnaðist ekki ({e}). Hann þarf Microsoft Edge WebView2, sem fylgir Windows 10 og 11.", "The sign-in window didn't open ({e}). It needs Microsoft Edge WebView2, which comes with Windows 10 and 11."
                 )));
                 break;
             }
@@ -2573,11 +2584,11 @@ fn format_uptime(secs: f64) -> String {
     let h = (s % 86400) / 3600;
     let m = (s % 3600) / 60;
     if d > 0 {
-        format!("{d} dagar, {h} klst")
+        crate::tf!("{d} dagar, {h} klst", "{d} days, {h} h")
     } else if h > 0 {
-        format!("{h} klst, {m} mín")
+        crate::tf!("{h} klst, {m} mín", "{h} h, {m} min")
     } else {
-        format!("{m} mín")
+        crate::tf!("{m} mín", "{m} min")
     }
 }
 
@@ -2620,13 +2631,13 @@ fn take_snapshot(target: &Target) -> Result<(egui::ColorImage, String, Vec<u8>),
     let b64 = data.split_once("base64,").map(|(_, r)| r).unwrap_or(data);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
-        .map_err(|_| "Myndin var á óþekktu formi.".to_string())?;
-    let img = image::load_from_memory(&bytes).map_err(|_| "Gat ekki lesið myndina.".to_string())?.to_rgba8();
+        .map_err(|_| crate::i18n::t("Myndin var á óþekktu formi.", "The picture was in an unknown format.").to_string())?;
+    let img = image::load_from_memory(&bytes).map_err(|_| crate::i18n::t("Gat ekki lesið myndina.", "Couldn't read the picture.").to_string())?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     let mut info = String::new();
     if let Some(ts) = v.get("timestamp").and_then(|x| x.as_str()) {
-        info = format!("Tekin {ts}");
+        info = crate::tf!("Tekin {ts}", "Taken {ts}");
     }
     if let (Some(w), Some(h)) = (v.get("width"), v.get("height")) {
         info = format!("{info}  ({w}×{h})");
@@ -2830,12 +2841,12 @@ fn level_slider(ui: &mut egui::Ui, level: Level, value: &mut f32, enabled: bool)
 
 fn status_pill(ui: &mut egui::Ui, p: &Player) {
     let (text, fg, bg) = if p.demo {
-        ("Sýnidæmi", c_accent_text(), c_accent_soft())
+        (crate::i18n::t("Sýnidæmi", "Sample"), c_accent_text(), c_accent_soft())
     } else {
         match p.online {
-            Some(true) if p.cloud() => ("Tengdur í gegnum BSN.cloud", c_green(), c_green_soft()),
+            Some(true) if p.cloud() => (crate::i18n::t("Tengdur í gegnum BSN.cloud", "Connected through BSN.cloud"), c_green(), c_green_soft()),
             Some(true) => ("Tengdur", c_green(), c_green_soft()),
-            Some(false) => ("Næst ekki", c_red(), c_red_soft()),
+            Some(false) => (crate::i18n::t("Næst ekki", "Not reachable"), c_red(), c_red_soft()),
             None => ("Athuga…", c_muted(), c_neutral_soft()),
         }
     };
@@ -2888,12 +2899,12 @@ fn player_row(ui: &mut egui::Ui, p: &Player, selected: bool) -> egui::Response {
                 ui.vertical(|ui| {
                     ui.label(RichText::new(p.title()).color(Color32::WHITE));
                     let power = match p.display.as_ref().map(|d| d.power.as_str()) {
-                        Some("standby") => "Í biðstöðu",
-                        Some(_) => "Kveikt",
+                        Some("standby") => crate::i18n::t("Í biðstöðu", "On standby"),
+                        Some(_) => crate::i18n::t("Kveikt", "On"),
                         None => "",
                     };
                     let sub = if p.demo {
-                        format!("{power}  ·  Prufuskjár")
+                        crate::tf!("{power}  ·  Prufuskjár", "{power}  ·  Test screen")
                     } else {
                         let place = if p.cloud() || p.ip.starts_with("bsn:") { "BSN.cloud".to_string() } else { p.ip.clone() };
                         if power.is_empty() { place } else { format!("{power}  ·  {place}") }
@@ -2979,6 +2990,88 @@ fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(card().inner_margin(egui::Margin::same(24)))
         .show(ctx, add);
+}
+
+// ---------- videos on the timeline, played by ReelNotes ----------
+
+/// The timeline's player is showing a video from BSN.cloud: where, and which file (set by
+/// timeline.rs while it draws; tab_ui then downloads it once and has ReelNotes play it there).
+#[derive(Clone)]
+pub(crate) struct VideoSlot {
+    pub rect: egui::Rect,
+    pub id: String,
+    pub url: String,
+    pub name: String,
+}
+
+/// A BSN.cloud video being fetched into the cache (percent), there, or not to be had.
+#[derive(Clone)]
+pub(crate) enum VideoFile {
+    Loading(u32),
+    Ready(PathBuf),
+    Failed(String),
+}
+
+fn video_slot_id() -> egui::Id {
+    egui::Id::new("bi-video-slot")
+}
+
+pub(crate) fn set_video_slot(ctx: &egui::Context, slot: Option<VideoSlot>) {
+    ctx.data_mut(|d| d.insert_temp(video_slot_id(), slot));
+}
+
+fn video_slot(ctx: &egui::Context) -> Option<VideoSlot> {
+    ctx.data(|d| d.get_temp::<Option<VideoSlot>>(video_slot_id())).flatten()
+}
+
+impl App {
+    /// The video the timeline's player shows: fetched into the cache once (from BSN.cloud),
+    /// then played by ReelNotes' own player in that place, at full quality with sound.
+    fn timeline_video(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, host: &mut dyn reelnotes_plugin_api::Host) {
+        let Some(slot) = video_slot(ctx) else { return };
+        let state = self.video_files.entry(slot.id.clone()).or_insert_with(|| {
+            let st = Arc::new(Mutex::new(VideoFile::Loading(0)));
+            let (st2, session, url, name, c) = (st.clone(), self.session.clone(), slot.url.clone(), slot.name.clone(), ctx.clone());
+            thread::spawn(move || {
+                let token = bsn::session_tokens(&session).ok().map(|t| t.access);
+                let progress = |done: u64, total: Option<u64>| {
+                    if let (Some(t), Ok(mut g)) = (total, st2.lock()) {
+                        *g = VideoFile::Loading((done * 100 / t.max(1)) as u32);
+                    }
+                };
+                let r = crate::library::cache_file(&url, &name, token.as_deref(), &progress);
+                if let Ok(mut g) = st2.lock() {
+                    *g = match r {
+                        Ok(p) => VideoFile::Ready(p),
+                        Err(e) => VideoFile::Failed(e),
+                    };
+                }
+                c.request_repaint();
+            });
+            st
+        });
+        let now = state.lock().map(|g| g.clone()).unwrap_or(VideoFile::Failed(String::new()));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot.rect).layout(Layout::top_down(Align::Center)));
+        match now {
+            VideoFile::Ready(path) => {
+                child.painter().rect_filled(slot.rect, CornerRadius::ZERO, c_card());
+                host.video(&mut child, "bi-timeline", &path);
+            }
+            VideoFile::Loading(pct) => {
+                let text = crate::tf!("Sæki myndbandið til að spila það… {pct} %", "Fetching the video to play it… {pct} %");
+                let p = child.painter();
+                let r = egui::Rect::from_min_size(slot.rect.left_bottom() - Vec2::new(0.0, 26.0), Vec2::new(slot.rect.width(), 26.0));
+                p.rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(170));
+                p.text(r.left_center() + Vec2::new(10.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.5), Color32::WHITE);
+                ctx.request_repaint_after(Duration::from_millis(300));
+            }
+            VideoFile::Failed(e) => {
+                let p = child.painter();
+                let r = egui::Rect::from_min_size(slot.rect.left_bottom() - Vec2::new(0.0, 26.0), Vec2::new(slot.rect.width(), 26.0));
+                p.text(r.left_center() + Vec2::new(10.0, 0.0), egui::Align2::LEFT_CENTER, crate::tf!("Gat ekki sótt myndbandið: {e}", "Couldn't fetch the video: {e}"), egui::FontId::proportional(12.0), c_red());
+            }
+        }
+    }
 }
 
 // ---------- files dragged from ReelNotes' library ----------

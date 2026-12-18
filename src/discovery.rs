@@ -31,7 +31,7 @@ pub fn search(tx: Sender<DiscoveryMsg>, seconds: u64, wake: impl Fn() + Send + '
         let daemon = match ServiceDaemon::new() {
             Ok(d) => d,
             Err(e) => {
-                let _ = tx.send(DiscoveryMsg::Failed(format!("Gat ekki leitað á netinu: {e}")));
+                let _ = tx.send(DiscoveryMsg::Failed(crate::tf!("Gat ekki leitað á netinu: {e}", "Couldn't look on the network: {e}")));
                 wake();
                 return;
             }
@@ -39,7 +39,7 @@ pub fn search(tx: Sender<DiscoveryMsg>, seconds: u64, wake: impl Fn() + Send + '
         let rx = match daemon.browse(SERVICE_TYPE) {
             Ok(r) => r,
             Err(e) => {
-                let _ = tx.send(DiscoveryMsg::Failed(format!("Gat ekki leitað á netinu: {e}")));
+                let _ = tx.send(DiscoveryMsg::Failed(crate::tf!("Gat ekki leitað á netinu: {e}", "Couldn't look on the network: {e}")));
                 wake();
                 return;
             }

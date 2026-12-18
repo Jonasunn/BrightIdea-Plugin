@@ -66,14 +66,14 @@ impl App {
     /// The schedule draft is about to change: remember it as it is.
     pub(super) fn lib_edit_checkpoint(&mut self) {
         let op = Op::Draft { group: self.lib.group, edit: self.lib.edit.clone(), dirty: self.lib.dirty };
-        self.record("Breyting á dagskrá", vec![op], None);
+        self.record(crate::i18n::t("Breyting á dagskrá", "Schedule change"), vec![op], None);
     }
 
     /// Ctrl+Z (`redo` false) or Ctrl+Y (`redo` true).
     pub(super) fn undo_redo(&mut self, ctx: &egui::Context, redo: bool) {
         let step = if redo { self.future.pop() } else { self.history.pop() };
         let Some(step) = step else {
-            self.toast(if redo { "Ekkert til að endurgera" } else { "Ekkert til að afturkalla" }, ToastKind::Info);
+            self.toast(if redo { crate::i18n::t("Ekkert til að endurgera", "Nothing to redo") } else { crate::i18n::t("Ekkert til að afturkalla", "Nothing to undo") }, ToastKind::Info);
             return;
         };
         self.replaying = true;
@@ -91,7 +91,7 @@ impl App {
         } else {
             self.future.push(other);
         }
-        self.toast(format!("{}: {}", if redo { "Endurgert" } else { "Afturkallað" }, step.label), ToastKind::Info);
+        self.toast(format!("{}: {}", if redo { crate::i18n::t("Endurgert", "Redone") } else { crate::i18n::t("Afturkallað", "Undone") }, step.label), ToastKind::Info);
     }
 
     fn player_by_ip(&self, ip: &str) -> Option<usize> {
@@ -172,7 +172,7 @@ impl App {
                     .filter_map(|(folder, name)| content.iter().filter(|c| !c.is_folder && c.folder == *folder && c.name == *name).max_by(|a, b| a.uploaded.cmp(&b.uploaded)).cloned())
                     .collect();
                 if items.is_empty() {
-                    self.toast("Skrárnar fundust ekki lengur í efnissafninu.", ToastKind::Info);
+                    self.toast(crate::i18n::t("Skrárnar fundust ekki lengur í efnissafninu.", "The files weren't in the content library any more."), ToastKind::Info);
                 } else {
                     // deleting is always asked about first
                     self.lib.confirm = Some(library_ui::confirm_delete(items, false));
@@ -186,7 +186,7 @@ impl App {
             Op::DeleteLocal(path) => {
                 match std::fs::remove_file(&path) {
                     Ok(()) => self.files.refresh_listing(),
-                    Err(e) => self.toast(format!("Gat ekki tekið „{}“ í burtu: {e}", path.display()), ToastKind::Error),
+                    Err(e) => self.toast(crate::tf!("Gat ekki tekið „{}“ í burtu: {e}", "Couldn't take “{}” away: {e}", path.display()), ToastKind::Error),
                 }
                 None
             }
@@ -219,21 +219,21 @@ impl App {
     pub(super) fn edit_menu(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let u = self.history.last().map(|s| s.label.clone());
         let r = self.future.last().map(|s| s.label.clone());
-        if ui.add_enabled(u.is_some(), egui::Button::new(format!("Afturkalla {}   Ctrl+Z", u.clone().map(|l| format!("„{l}“")).unwrap_or_default()))).clicked() {
+        if ui.add_enabled(u.is_some(), egui::Button::new(crate::tf!("Afturkalla {}   Ctrl+Z", "Undo {}   Ctrl+Z", u.clone().map(|l| format!("„{l}“")).unwrap_or_default()))).clicked() {
             ui.close_menu();
             self.undo_redo(ctx, false);
         }
-        if ui.add_enabled(r.is_some(), egui::Button::new(format!("Endurgera {}   Ctrl+Y", r.clone().map(|l| format!("„{l}“")).unwrap_or_default()))).clicked() {
+        if ui.add_enabled(r.is_some(), egui::Button::new(crate::tf!("Endurgera {}   Ctrl+Y", "Redo {}   Ctrl+Y", r.clone().map(|l| format!("„{l}“")).unwrap_or_default()))).clicked() {
             ui.close_menu();
             self.undo_redo(ctx, true);
         }
         if !self.history.is_empty() {
             ui.separator();
-            ui.label(RichText::new(format!("Saga ({} skref)", self.history.len())).small().color(c_muted()));
+            ui.label(RichText::new(crate::tf!("Saga ({} skref)", "History ({} steps)", self.history.len())).small().color(c_muted()));
             let n = self.history.len();
             let mut back_to: Option<usize> = None;
             for (k, s) in self.history.iter().enumerate().rev().take(12) {
-                if ui.button(RichText::new(&s.label).size(12.5)).on_hover_text("Afturkalla allt að og með þessu").clicked() {
+                if ui.button(RichText::new(&s.label).size(12.5)).on_hover_text(crate::i18n::t("Afturkalla allt að og með þessu", "Undo everything up to and including this")).clicked() {
                     back_to = Some(k);
                 }
             }

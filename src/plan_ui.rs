@@ -102,19 +102,19 @@ impl App {
         let n = self.lib.presentations.as_ref().map(|p| p.len()).unwrap_or(0);
         let busy = self.lib.loading_presentations;
         let sub = if merged {
-            format!("{n} kynningar. Dragðu kynningu á skjáahóp eða skjá til að spila hana þar.")
+            crate::tf!("{n} kynningar. Dragðu kynningu á skjáahóp eða skjá til að spila hana þar.", "{n} presentations. Drag a presentation onto a screen group or screen to play it there.")
         } else {
-            format!("{n} kynningar í BSN.cloud. Hver kynning hefur sína flís; tvísmelltu á myndina til að opna.")
+            crate::tf!("{n} kynningar í BSN.cloud. Hver kynning hefur sína flís; tvísmelltu á myndina til að opna.", "{n} presentations in BSN.cloud. Each has its own tile; double-click the picture to open it.")
         };
         if merged {
             // compact heading: the tiles get the room
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Kynningar").size(15.0).color(Color32::WHITE));
+                ui.label(RichText::new(crate::i18n::t("Kynningar", "Presentations")).size(15.0).color(Color32::WHITE));
                 if busy {
                     ui.spinner();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(secondary_btn("+  Ný kynning")).on_hover_text("Ný kynning sem afrit af valinni kynningu (eða þeirri fyrstu): skiptu svo um myndir á tímalínunni").clicked() {
+                    if ui.add(secondary_btn(crate::i18n::t("+  Ný kynning", "+  New presentation"))).on_hover_text(crate::i18n::t("Ný kynning sem afrit af valinni kynningu (eða þeirri fyrstu): skiptu svo um myndir á tímalínunni", "A new presentation as a copy of the chosen one (or the first): then change the pictures on the timeline")).clicked() {
                         new_pres = true;
                     }
                 });
@@ -122,18 +122,19 @@ impl App {
             ui.label(RichText::new(&sub).small().color(c_muted()));
             ui.add_space(4.0);
         } else {
-            Self::header(ui, "Kynningar", &sub, busy, |_| {});
+            Self::header(ui, crate::i18n::t("Kynningar", "Presentations"), &sub, busy, |_| {});
         }
         let Some(list) = self.lib.presentations.clone() else { return };
         let mut open_pres = None;
         let mut play_pres = None;
         let mut ask_copy: Option<Presentation> = None;
         let mut ask_delete: Option<Presentation> = None;
+        let mut ask_rename: Option<Presentation> = None;
         let h = if merged { (ui.available_height() - 60.0).max(200.0) } else { (ctx.screen_rect().height() - 300.0).max(380.0) };
         let min_tile = if merged { 175.0 } else { 250.0 };
         card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            search_box(ui, &mut self.lib.pres_filter, "Leita að kynningu");
+            search_box(ui, &mut self.lib.pres_filter, crate::i18n::t("Leita að kynningu", "Search presentations"));
             ui.add_space(6.0);
             let f = self.lib.pres_filter.to_lowercase();
             // Tiles: each presentation gets its own square with its picture and its buttons.
@@ -175,9 +176,9 @@ impl App {
                                         egui::DragAndDrop::set_payload(ui.ctx(), p.clone());
                                     }
                                     let pic = if merged {
-                                        pic.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Dragðu yfir skjá til að spila þar · tvísmelltu til að opna")
+                                        pic.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(crate::i18n::t("Dragðu yfir skjá til að spila þar · tvísmelltu til að opna", "Drag onto a screen to play it there · double-click to open"))
                                     } else {
-                                        pic.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Tvísmelltu til að opna")
+                                        pic.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::t("Tvísmelltu til að opna", "Double-click to open"))
                                     };
                                     if pic.clicked() {
                                         *selected = Some(k);
@@ -186,15 +187,19 @@ impl App {
                                         open_pres = Some(p.clone());
                                     }
                                     pic.context_menu(|ui| {
-                                        if ui.button("Opna").clicked() {
+                                        if ui.button(crate::i18n::t("Opna", "Open")).clicked() {
                                             open_pres = Some(p.clone());
                                             ui.close_menu();
                                         }
-                                        if ui.button("Afrita sem nýja kynningu…").clicked() {
+                                        if ui.button(crate::i18n::t("✏  Endurnefna…", "✏  Rename…")).clicked() {
+                                            ask_rename = Some(p.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button(crate::i18n::t("Afrita sem nýja kynningu…", "Copy as a new presentation…")).clicked() {
                                             ask_copy = Some(p.clone());
                                             ui.close_menu();
                                         }
-                                        if ui.button(RichText::new("Eyða kynningunni…").color(c_red())).clicked() {
+                                        if ui.button(RichText::new(crate::i18n::t("Eyða kynningunni…", "Delete presentation…")).color(c_red())).clicked() {
                                             ask_delete = Some(p.clone());
                                             ui.close_menu();
                                         }
@@ -215,10 +220,10 @@ impl App {
                                     ui.with_layout(row, |ui| {
                                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                                         let small = !stack && bw < 105.0;
-                                        if ui.add_sized([bw, 34.0], secondary_btn(if small { "Opna" } else { "✏  Opna" })).on_hover_text("Skipta út myndum, breyta tímum").clicked() {
+                                        if ui.add_sized([bw, 34.0], secondary_btn(if small { crate::i18n::t("Opna", "Open") } else { crate::i18n::t("✏  Opna", "✏  Open") })).on_hover_text(crate::i18n::t("Skipta út myndum, breyta tímum", "Replace pictures, change times")).clicked() {
                                             open_pres = Some(p.clone());
                                         }
-                                        if ui.add_sized([bw, 34.0], secondary_btn(if small { "Forskoða" } else { "▶  Forskoða" })).on_hover_text("Spila í forskoðunarglugga").clicked() {
+                                        if ui.add_sized([bw, 34.0], secondary_btn(if small { crate::i18n::t("Forskoða", "Preview") } else { crate::i18n::t("▶  Forskoða", "▶  Preview") })).on_hover_text(crate::i18n::t("Spila í forskoðunarglugga", "Play in a preview window")).clicked() {
                                             play_pres = Some(p.clone());
                                         }
                                     });
@@ -231,9 +236,9 @@ impl App {
                     }
                 });
                 if list.is_empty() {
-                    ui.label(RichText::new("Engar kynningar eru í þessu neti enn.").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Engar kynningar eru í þessu neti enn.", "There are no presentations in this network yet.")).color(c_muted()));
                 } else if !f.is_empty() && !list.iter().any(|p| p.name.to_lowercase().contains(&f)) {
-                    ui.label(RichText::new("Engin kynning passar við leitina.").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Engin kynning passar við leitina.", "No presentation matches the search.")).color(c_muted()));
                 }
             });
         });
@@ -241,11 +246,14 @@ impl App {
             let from = self.lib.pres_selected.and_then(|k| list.get(k)).or(list.first()).cloned();
             match from {
                 Some(p) => self.ask_copy_presentation(&p),
-                None => self.toast("Búðu fyrstu kynninguna til í BA connected eða á bsn.cloud; eftir það má gera nýjar hér sem afrit.", ToastKind::Info),
+                None => self.toast(crate::i18n::t("Búðu fyrstu kynninguna til í BA connected eða á bsn.cloud; eftir það má gera nýjar hér sem afrit.", "Make the first presentation in BA connected or on bsn.cloud; after that new ones can be made here as copies."), ToastKind::Info),
             }
         }
         if let Some(p) = ask_copy {
             self.ask_copy_presentation(&p);
+        }
+        if let Some(p) = ask_rename {
+            self.ask_rename_presentation(&p);
         }
         if let Some(p) = ask_delete {
             self.ask_delete_presentation(&p);
@@ -258,13 +266,13 @@ impl App {
         }
         if !merged {
             ui.add_space(6.0);
-            ui.label(RichText::new("Nýjar kynningar eru hannaðar í BA connected eða á bsn.cloud.").size(12.5).color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Nýjar kynningar eru hannaðar í BA connected eða á bsn.cloud.", "New presentations are designed in BA connected or on bsn.cloud.")).size(12.5).color(c_muted()));
         }
     }
 
     /// A list of screen groups to pick from (used in the "Spila á hóp" window).
     pub(super) fn group_picker(&mut self, ui: &mut egui::Ui, groups: &[Group], height: f32) {
-        search_box(ui, &mut self.lib.group_filter, "Leita að skjáahópi");
+        search_box(ui, &mut self.lib.group_filter, crate::i18n::t("Leita að skjáahópi", "Search screen groups"));
         ui.add_space(4.0);
         let f = self.lib.group_filter.to_lowercase();
         egui::ScrollArea::vertical().id_salt("group-picker").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
@@ -272,10 +280,10 @@ impl App {
                 let sched = g.schedule();
                 let now = playing_now(&sched).and_then(|k| sched[k].get("presentationName").and_then(|x| x.as_str()).map(String::from));
                 let sub = match now {
-                    Some(n) => format!("Spilar núna: {n}"),
-                    None => "Ekkert á dagskrá núna".into(),
+                    Some(n) => crate::tf!("Spilar núna: {n}", "Playing now: {n}"),
+                    None => crate::i18n::t("Ekkert á dagskrá núna", "Nothing scheduled now").into(),
                 };
-                if list_row(ui, self.lib.play_group == Some(i), "Group", &g.name, &sub, &format!("{} skjáir", g.devices), egui::Sense::click()).clicked() {
+                if list_row(ui, self.lib.play_group == Some(i), "Group", &g.name, &sub, &crate::tf!("{} skjáir", "{} screens", g.devices), egui::Sense::click()).clicked() {
                     self.lib.play_group = Some(i);
                 }
             }
@@ -287,12 +295,12 @@ impl App {
     pub(super) fn schedule_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let busy = self.lib.loading_groups || self.lib.loading_presentations || self.lib.saving;
         let (Some(groups), Some(pres)) = (self.lib.groups.clone(), self.lib.presentations.clone()) else {
-            Self::header(ui, "Tímaáætlun", "Sæki skjáahópa og kynningar…", true, |_| {});
+            Self::header(ui, crate::i18n::t("Tímaáætlun", "Schedule"), crate::i18n::t("Sæki skjáahópa og kynningar…", "Loading screen groups and presentations…"), true, |_| {});
             return;
         };
         let mut reload = false;
-        Self::header(ui, "Tímaáætlun", "Veldu skjáahóp til vinstri. Dragðu kynningu frá hægri inn á vikuna til að setja hana á dagskrá.", busy, |ui| {
-            if ui.add(secondary_btn("⟳  Uppfæra")).clicked() {
+        Self::header(ui, crate::i18n::t("Tímaáætlun", "Schedule"), crate::i18n::t("Veldu skjáahóp til vinstri. Dragðu kynningu frá hægri inn á vikuna til að setja hana á dagskrá.", "Choose a screen group on the left. Drag a presentation from the right into the week to schedule it."), busy, |ui| {
+            if ui.add(secondary_btn(crate::i18n::t("⟳  Uppfæra", "⟳  Refresh"))).clicked() {
                 reload = true;
             }
         });
@@ -300,7 +308,7 @@ impl App {
             self.load_library(ctx, View::Schedule);
         }
         if groups.is_empty() {
-            ui.label(RichText::new("Engir skjáahópar eru í þessu neti.").color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Engir skjáahópar eru í þessu neti.", "There are no screen groups in this network.")).color(c_muted()));
             return;
         }
         let total = ui.available_width();
@@ -323,9 +331,9 @@ impl App {
                 card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.set_min_height(h);
-                    ui.label(RichText::new("Skjáahópar").size(17.0).strong().color(c_text()));
+                    ui.label(RichText::new(crate::i18n::t("Skjáahópar", "Screen groups")).size(17.0).strong().color(c_text()));
                     ui.add_space(4.0);
-                    search_box(ui, &mut self.lib.group_filter, "Leita að hópi");
+                    search_box(ui, &mut self.lib.group_filter, crate::i18n::t("Leita að hópi", "Search groups"));
                     ui.add_space(4.0);
                     let f = self.lib.group_filter.to_lowercase();
                     egui::ScrollArea::vertical().id_salt("sched-groups").max_height(h - 80.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -334,9 +342,9 @@ impl App {
                             let now = playing_now(&sched).and_then(|k| sched[k].get("presentationName").and_then(|x| x.as_str()).map(String::from));
                             let sub = match now {
                                 Some(n) => format!("▶ {n}"),
-                                None => "Ekkert á dagskrá núna".into(),
+                                None => crate::i18n::t("Ekkert á dagskrá núna", "Nothing scheduled now").into(),
                             };
-                            if list_row(ui, self.lib.group == Some(i), "Group", &g.name, &sub, &format!("{} skjáir", g.devices), egui::Sense::click()).clicked() {
+                            if list_row(ui, self.lib.group == Some(i), "Group", &g.name, &sub, &crate::tf!("{} skjáir", "{} screens", g.devices), egui::Sense::click()).clicked() {
                                 chosen_group = Some(i);
                             }
                         }
@@ -360,13 +368,13 @@ impl App {
                             ui.label(RichText::new(&g.name).size(20.0).strong().color(c_text()));
                             let now = playing_now(&self.lib.edit).and_then(|k| self.lib.edit[k].get("presentationName").and_then(|x| x.as_str()).map(String::from));
                             let t = match now {
-                                Some(n) => format!("{} skjáir  ·  spilar núna: {n}", g.devices),
-                                None => format!("{} skjáir  ·  ekkert á dagskrá núna", g.devices),
+                                Some(n) => crate::tf!("{} skjáir  ·  spilar núna: {n}", "{} screens  ·  playing now: {n}", g.devices),
+                                None => crate::tf!("{} skjáir  ·  ekkert á dagskrá núna", "{} screens  ·  nothing scheduled now", g.devices),
                             };
                             ui.label(RichText::new(t).size(13.0).color(c_muted()));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(primary_btn("➕  Bæta á dagskrá").min_size(Vec2::new(0.0, 36.0))).clicked() {
+                            if ui.add(primary_btn(crate::i18n::t("➕  Bæta á dagskrá", "➕  Add to schedule")).min_size(Vec2::new(0.0, 36.0))).clicked() {
                                 add_with = Some(None);
                             }
                         });
@@ -376,14 +384,14 @@ impl App {
                         egui::Frame::new().fill(c_orange_soft()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Breytingar sem á eftir að vista").strong().color(c_orange()));
+                                ui.label(RichText::new(crate::i18n::t("Breytingar sem á eftir að vista", "Changes not saved yet")).strong().color(c_orange()));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.add_enabled_ui(!self.lib.saving, |ui| {
-                                        if ui.add(primary_btn("💾  Vista og senda á skjáina")).clicked() {
+                                        if ui.add(primary_btn(crate::i18n::t("💾  Vista og senda á skjáina", "💾  Save and send to the screens"))).clicked() {
                                             save = true;
                                         }
                                     });
-                                    if ui.add(secondary_btn("Hætta við")).clicked() {
+                                    if ui.add(secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                                         undo = true;
                                     }
                                 });
@@ -393,10 +401,10 @@ impl App {
                     ui.add_space(10.0);
                     self.week_view(ui, &self.lib.edit.clone(), dragging.is_some());
                     ui.add_space(12.0);
-                    ui.label(RichText::new("Á dagskrá").size(16.0).strong().color(c_text()));
+                    ui.label(RichText::new(crate::i18n::t("Á dagskrá", "Scheduled")).size(16.0).strong().color(c_text()));
                     ui.add_space(4.0);
                     if self.lib.edit.is_empty() {
-                        ui.label(RichText::new("Ekkert á dagskrá. Dragðu kynningu frá hægri hingað.").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Ekkert á dagskrá. Dragðu kynningu frá hægri hingað.", "Nothing scheduled. Drag a presentation here from the right.")).color(c_muted()));
                     }
                     for (k, e) in self.lib.edit.iter().enumerate() {
                         let (name, when) = describe(e);
@@ -405,11 +413,11 @@ impl App {
                             ui.painter().rect_filled(sw, CornerRadius::same(3), entry_color(k));
                             let w = (ui.available_width() - 230.0).max(160.0);
                             ui.allocate_ui(Vec2::new(w, 40.0), |ui| list_row(ui, false, "Presentation", &name, &when, "", egui::Sense::hover()));
-                            if ui.add(secondary_btn("▶  Forskoða")).clicked() {
+                            if ui.add(secondary_btn(crate::i18n::t("▶  Forskoða", "▶  Preview"))).clicked() {
                                 let id = e.get("presentationId").map(|x| match x { Value::String(s) => s.clone(), o => o.to_string() }).unwrap_or_default();
                                 preview_entry = Some((id, name.clone()));
                             }
-                            if ui.add(danger_btn("Fjarlægja")).clicked() {
+                            if ui.add(danger_btn(crate::i18n::t("Fjarlægja", "Remove"))).clicked() {
                                 remove = Some(k);
                             }
                         });
@@ -432,10 +440,10 @@ impl App {
                 card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.set_min_height(h);
-                    ui.label(RichText::new("Kynningar").size(17.0).strong().color(c_text()));
-                    ui.label(RichText::new("Dragðu yfir á dagskrána eða tvísmelltu.").size(12.5).color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Kynningar", "Presentations")).size(17.0).strong().color(c_text()));
+                    ui.label(RichText::new(crate::i18n::t("Dragðu yfir á dagskrána eða tvísmelltu.", "Drag onto the schedule or double-click.")).size(12.5).color(c_muted()));
                     ui.add_space(4.0);
-                    search_box(ui, &mut self.lib.pres_filter, "Leita að kynningu");
+                    search_box(ui, &mut self.lib.pres_filter, crate::i18n::t("Leita að kynningu", "Search presentations"));
                     ui.add_space(4.0);
                     let f = self.lib.pres_filter.to_lowercase();
                     egui::ScrollArea::vertical().id_salt("sched-pres").max_height(h - 100.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -456,7 +464,7 @@ impl App {
         // ---- what was done ----
         if let Some(i) = chosen_group {
             if self.lib.dirty && Some(i) != self.lib.group {
-                self.toast("Vistaðu eða hættu við breytingarnar á þessum hóp fyrst", ToastKind::Error);
+                self.toast(crate::i18n::t("Vistaðu eða hættu við breytingarnar á þessum hóp fyrst", "Save or cancel the changes to this group first"), ToastKind::Error);
             } else {
                 self.lib.group = Some(i);
                 self.lib.edit = groups[i].schedule();
@@ -515,7 +523,7 @@ impl App {
         }
         let now = chrono::Local::now();
         let monday = now.date_naive() - chrono::Duration::days(now.weekday().num_days_from_monday() as i64);
-        let names = ["Mán", "Þri", "Mið", "Fim", "Fös", "Lau", "Sun"];
+        let names = [crate::i18n::t("Mán", "Mon"), crate::i18n::t("Þri", "Tue"), crate::i18n::t("Mið", "Wed"), "Fim", crate::i18n::t("Fös", "Fri"), "Lau", "Sun"];
         let mut hover_text = None;
         for d in 0..7 {
             let day = monday + chrono::Duration::days(d);
@@ -549,7 +557,7 @@ impl App {
         }
         if drop_hint {
             p.rect_filled(rect, CornerRadius::same(8), c_accent_soft().gamma_multiply(0.6));
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, "Slepptu til að setja á dagskrá", egui::FontId::proportional(18.0), c_accent_text());
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::i18n::t("Slepptu til að setja á dagskrá", "Drop to schedule"), egui::FontId::proportional(18.0), c_accent_text());
         }
         if let Some(t) = hover_text {
             resp.on_hover_text(t);
@@ -568,15 +576,15 @@ impl App {
             ui.set_width(620.0);
             let d = &mut self.lib.draft;
             let title = match d.presentation.and_then(|i| pres.get(i)) {
-                Some(p) => format!("Setja „{}“ á dagskrá", p.name),
-                None => "Setja kynningu á dagskrá".to_string(),
+                Some(p) => crate::tf!("Setja „{}“ á dagskrá", "Schedule “{}”", p.name),
+                None => crate::i18n::t("Setja kynningu á dagskrá", "Schedule a presentation").to_string(),
             };
             ui.label(RichText::new(title).size(20.0).strong().color(c_text()));
-            ui.label(RichText::new(format!("hjá skjáahópnum „{group_name}“")).color(c_muted()));
+            ui.label(RichText::new(crate::tf!("hjá skjáahópnum „{group_name}“", "for the screen group “{group_name}”")).color(c_muted()));
             ui.add_space(10.0);
             if d.presentation.is_none() {
-                ui.label(RichText::new("Veldu kynningu").strong().color(c_text()));
-                search_box(ui, &mut self.lib.pres_filter, "Leita að kynningu");
+                ui.label(RichText::new(crate::i18n::t("Veldu kynningu", "Choose a presentation")).strong().color(c_text()));
+                search_box(ui, &mut self.lib.pres_filter, crate::i18n::t("Leita að kynningu", "Search presentations"));
                 let f = self.lib.pres_filter.to_lowercase();
                 egui::ScrollArea::vertical().id_salt("add-pres").max_height(240.0).show(ui, |ui| {
                     for (k, p) in pres.iter().enumerate().filter(|(_, p)| f.is_empty() || p.name.to_lowercase().contains(&f)) {
@@ -586,16 +594,16 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                if ui.add(secondary_btn("Hætta við")).clicked() {
+                if ui.add(secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                     close = true;
                 }
                 return;
             }
             // When: three big choices.
-            ui.label(RichText::new("Hvenær á hún að spilast?").strong().color(c_text()));
+            ui.label(RichText::new(crate::i18n::t("Hvenær á hún að spilast?", "When should it play?")).strong().color(c_text()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                for (w, t, s) in [(When::Always, "Alltaf", "allan sólarhringinn, alla daga"), (When::Days, "Ákveðna daga", "t.d. virka daga 8–18"), (When::Once, "Einu sinni", "einn ákveðinn dag")] {
+                for (w, t, s) in [(When::Always, "Alltaf", crate::i18n::t("allan sólarhringinn, alla daga", "around the clock, every day")), (When::Days, crate::i18n::t("Ákveðna daga", "Certain days"), "t.d. virka daga 8–18"), (When::Once, "Einu sinni", crate::i18n::t("einn ákveðinn dag", "one certain day"))] {
                     let on = d.when == w;
                     let b = egui::Button::new(RichText::new(format!("{t}\n{s}")).color(if on { c_accent_text() } else { c_text() }))
                         .fill(if on { c_accent_soft() } else { c_choice() })
@@ -610,7 +618,7 @@ impl App {
             ui.add_space(8.0);
             egui::Grid::new("add-when").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
                 if d.when == When::Days {
-                    ui.label(RichText::new("Dagar").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Dagar", "Days")).color(c_muted()));
                     ui.horizontal(|ui| {
                         for &i in WEEK_ORDER.iter() {
                             let on = d.days & (1 << i) != 0;
@@ -619,41 +627,41 @@ impl App {
                             }
                         }
                         ui.separator();
-                        if ui.add(secondary_btn("Virka daga")).clicked() {
+                        if ui.add(secondary_btn(crate::i18n::t("Virka daga", "Weekdays"))).clicked() {
                             d.days = 62;
                         }
-                        if ui.add(secondary_btn("Helgar")).clicked() {
+                        if ui.add(secondary_btn(crate::i18n::t("Helgar", "Weekends"))).clicked() {
                             d.days = 65;
                         }
                     });
                     ui.end_row();
                 }
                 if d.when != When::Always {
-                    ui.label(RichText::new("Tími").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Tími", "Time")).color(c_muted()));
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut d.all_day, "Allan daginn");
+                        ui.checkbox(&mut d.all_day, crate::i18n::t("Allan daginn", "All day"));
                         if !d.all_day {
-                            ui.label("frá");
+                            ui.label(crate::i18n::t("frá", "from"));
                             ui.add_sized([70.0, 28.0], egui::TextEdit::singleline(&mut d.start));
                             ui.label("til");
                             ui.add_sized([70.0, 28.0], egui::TextEdit::singleline(&mut d.end));
                         }
                     });
                     ui.end_row();
-                    ui.label(RichText::new(if d.when == When::Once { "Dagur" } else { "Byrjar" }).color(c_muted()));
+                    ui.label(RichText::new(if d.when == When::Once { crate::i18n::t("Dagur", "Day") } else { crate::i18n::t("Byrjar", "Starts") }).color(c_muted()));
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 28.0], egui::TextEdit::singleline(&mut d.start_date).hint_text("ÁÁÁÁ-MM-DD"));
+                        ui.add_sized([110.0, 28.0], egui::TextEdit::singleline(&mut d.start_date).hint_text(crate::i18n::t("ÁÁÁÁ-MM-DD", "YYYY-MM-DD")));
                         if d.when == When::Days {
-                            ui.checkbox(&mut d.ends, "Endar");
+                            ui.checkbox(&mut d.ends, crate::i18n::t("Endar", "Ends"));
                             if d.ends {
-                                ui.add_sized([110.0, 28.0], egui::TextEdit::singleline(&mut d.end_date).hint_text("ÁÁÁÁ-MM-DD"));
+                                ui.add_sized([110.0, 28.0], egui::TextEdit::singleline(&mut d.end_date).hint_text(crate::i18n::t("ÁÁÁÁ-MM-DD", "YYYY-MM-DD")));
                             }
                         }
                     });
                     ui.end_row();
                 }
                 ui.label("");
-                ui.checkbox(&mut d.interrupt, "Hefur forgang (grípur inn í aðra dagskrá)");
+                ui.checkbox(&mut d.interrupt, crate::i18n::t("Hefur forgang (grípur inn í aðra dagskrá)", "Takes priority (interrupts other scheduled items)"));
                 ui.end_row();
             });
             if let Some(e) = &d.error {
@@ -661,13 +669,13 @@ impl App {
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.add_sized([170.0, 40.0], primary_btn("➕  Setja á dagskrá")).clicked() {
+                if ui.add_sized([170.0, 40.0], primary_btn(crate::i18n::t("➕  Setja á dagskrá", "➕  Schedule"))).clicked() {
                     add = true;
                 }
-                if ui.add_sized([110.0, 40.0], secondary_btn("Annarri kynningu")).clicked() {
+                if ui.add_sized([110.0, 40.0], secondary_btn(crate::i18n::t("Annarri kynningu", "Another presentation"))).clicked() {
                     d.presentation = None;
                 }
-                if ui.add_sized([110.0, 40.0], secondary_btn("Hætta við")).clicked() {
+                if ui.add_sized([110.0, 40.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                     close = true;
                 }
             });
@@ -680,7 +688,7 @@ impl App {
                     self.lib.dirty = true;
                     self.lib.draft.error = None;
                     close = true;
-                    self.toast("Bætt á dagskrá – ýttu á „Vista og senda á skjáina“", ToastKind::Info);
+                    self.toast(crate::i18n::t("Bætt á dagskrá – ýttu á „Vista og senda á skjáina“", "Added to the schedule – press “Save and send to the screens”"), ToastKind::Info);
                 }
                 Err(e) => self.lib.draft.error = Some(e),
             }

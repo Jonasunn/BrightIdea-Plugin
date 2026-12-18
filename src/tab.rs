@@ -17,6 +17,7 @@ pub fn create(ctx: &egui::Context, host: &mut dyn Host) -> Box<dyn Plugin> {
     // (two tables of parked threads made the program freeze; see vendor/parking_lot_core).
     unsafe { parking_lot_core::set_host(host.parking_lot() as *const parking_lot_core::HostParkingLot) };
     let _ = PLUGIN_DIR.set(host.plugin_dir());
+    crate::i18n::set_english(host.english());
     // synidaemi.txt in the plugin data folder (a profile made for pictures): sample mode, with
     // "open" in it the sample presentation opens
     let sample = std::fs::read_to_string(host.data_dir().join("synidaemi.txt")).ok().map(|t| t.trim().to_string());
@@ -42,11 +43,14 @@ impl Tab {
 
 impl Plugin for Tab {
     fn ui(&mut self, ui: &mut egui::Ui, host: &mut dyn Host) {
+        // ReelNotes' language (Help › Íslenska / English) is BrightIdea's too
+        crate::i18n::set_english(host.english());
         self.app.tab_ui(ui, host);
         self.flush(host);
     }
 
     fn tick(&mut self, ctx: &egui::Context, host: &mut dyn Host) {
+        crate::i18n::set_english(host.english());
         self.app.tick(ctx);
         self.flush(host);
     }

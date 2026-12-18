@@ -264,18 +264,18 @@ impl Timeline {
         let mut out = Vec::new();
         for o in &self.orig {
             if !self.clips.iter().any(|c| c.state == o.state) {
-                out.push(format!("− {} er tekin út", o.item.name));
+                out.push(crate::tf!("− {} er tekin út", "− {} is taken out", o.item.name));
             }
         }
         for c in &self.clips {
             match self.orig.iter().find(|o| o.state.is_some() && o.state == c.state) {
-                None => out.push(format!("+ {} bætist við ({})", c.item.name, if c.timed { format!("{} sek", c.secs.round()) } else { "spilast til enda".into() })),
+                None => out.push(crate::tf!("+ {} bætist við ({})", "+ {} is added ({})", c.item.name, if c.timed { crate::tf!("{} sek", "{} s", c.secs.round()) } else { crate::i18n::t("spilast til enda", "plays to the end").into() })),
                 Some(o) => {
                     if o.item.name != c.item.name {
                         out.push(format!("{} → {}", o.item.name, c.item.name));
                     }
                     if c.timed && (o.secs - c.secs).abs() > 0.4 {
-                        out.push(format!("{}: sést í {} sek (var {})", c.item.name, c.secs.round(), o.secs.round()));
+                        out.push(crate::tf!("{}: sést í {} sek (var {})", "{}: shown for {} s (was {})", c.item.name, c.secs.round(), o.secs.round()));
                     }
                 }
             }
@@ -283,10 +283,10 @@ impl Timeline {
         let kept_orig: Vec<&Option<String>> = self.orig.iter().map(|o| &o.state).filter(|s| self.clips.iter().any(|c| c.state == **s)).collect();
         let kept_now: Vec<&Option<String>> = self.clips.iter().map(|c| &c.state).filter(|s| s.is_some() && self.orig.iter().any(|o| o.state == **s)).collect();
         if kept_orig != kept_now {
-            out.push("Röðinni er breytt".into());
+            out.push(crate::i18n::t("Röðinni er breytt", "The order is changed").into());
         }
         if out.is_empty() {
-            out.push("Engar breytingar".into());
+            out.push(crate::i18n::t("Engar breytingar", "No changes").into());
         }
         out
     }
@@ -390,10 +390,15 @@ enum Do {
     /// Files from Safn into a content-library folder (not onto the timeline).
     UploadTo(Vec<std::path::PathBuf>, String),
     Toast(String),
+    /// "Endurnefna…" / "Eyða…" on files of the content library.
+    RenameContent(ContentItem),
+    DeleteContent(Vec<ContentItem>),
 }
 
 impl App {
     pub(crate) fn presentation_editor(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        // which content files the presentations use (marks, and no deleting of those)
+        self.load_usage(ctx);
         let content = self.lib.content.clone().unwrap_or_default();
         let Some(mut o) = self.lib.open.take() else { return };
         let mut todo: Vec<Do> = Vec::new();
@@ -417,31 +422,31 @@ impl App {
             .frame(egui::Frame::new().fill(c_card()).inner_margin(egui::Margin::symmetric(8, 6)))
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.add(secondary_btn("‹  Kynningar")).clicked() {
+                    if ui.add(secondary_btn(crate::i18n::t("‹  Kynningar", "‹  Presentations"))).clicked() {
                         todo.push(Do::Back);
                     }
                     let dirty = o.tl.dirty();
-                    let save = if dirty { primary_btn("💾  Vista og birta…") } else { secondary_btn("💾  Vista og birta…") };
-                    if ui.add_enabled(dirty && !o.saving, save).on_hover_text("Birta kynninguna aftur á BSN.cloud með breytingunum").clicked() {
+                    let save = if dirty { primary_btn(crate::i18n::t("💾  Vista og birta…", "💾  Save and publish…")) } else { secondary_btn(crate::i18n::t("💾  Vista og birta…", "💾  Save and publish…")) };
+                    if ui.add_enabled(dirty && !o.saving, save).on_hover_text(crate::i18n::t("Birta kynninguna aftur á BSN.cloud með breytingunum", "Publish the presentation again on BSN.cloud with the changes")).clicked() {
                         todo.push(Do::Save);
                     }
                     if o.loading || o.saving {
                         ui.spinner();
-                    } else if ui.add(secondary_btn("⟳  Uppfæra")).on_hover_text("Lesa kynninguna aftur úr BSN.cloud").clicked() {
+                    } else if ui.add(secondary_btn(crate::i18n::t("⟳  Uppfæra", "⟳  Refresh"))).on_hover_text(crate::i18n::t("Lesa kynninguna aftur úr BSN.cloud", "Read the presentation again from BSN.cloud")).clicked() {
                         todo.push(Do::Reload);
                     }
                     ui.add_space(12.0);
                     ui.label(RichText::new(&o.name).size(15.0).color(Color32::WHITE));
                     if let Some(d) = &o.detail {
                         let model = d.entity.get("deviceModel").and_then(|x| x.as_str()).unwrap_or("");
-                        let groups = if d.groups.is_empty() { "ekki á dagskrá".to_string() } else { format!("spilast á: {}", d.groups.join(", ")) };
+                        let groups = if d.groups.is_empty() { crate::i18n::t("ekki á dagskrá", "not scheduled").to_string() } else { crate::tf!("spilast á: {}", "plays on: {}", d.groups.join(", ")) };
                         ui.label(RichText::new(format!("{model} · {groups}")).small().color(c_muted()));
                     }
                     if dirty {
-                        ui.label(RichText::new("● óvistaðar breytingar").small().color(c_orange()));
+                        ui.label(RichText::new(crate::i18n::t("● óvistaðar breytingar", "● unsaved changes")).small().color(c_orange()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if o.detail.is_some() && ui.add(primary_btn("▶  Spila forskoðun")).on_hover_text("Spila kynninguna eins og hún er vistuð, í forskoðunarglugga").clicked() {
+                        if o.detail.is_some() && ui.add(primary_btn(crate::i18n::t("▶  Spila forskoðun", "▶  Play preview"))).on_hover_text(crate::i18n::t("Spila kynninguna eins og hún er vistuð, í forskoðunarglugga", "Play the presentation as saved, in a preview window")).clicked() {
                             todo.push(Do::Play);
                         }
                     });
@@ -457,7 +462,7 @@ impl App {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Sæki kynninguna…").color(c_muted()));
+                ui.label(RichText::new(crate::i18n::t("Sæki kynninguna…", "Loading the presentation…")).color(c_muted()));
             });
             self.lib.open = Some(o);
             self.editor_todo(ctx, todo);
@@ -480,10 +485,10 @@ impl App {
                 ui.painter().rect_filled(tabs, 0.0, c_bg());
                 let mut tb = ui.new_child(egui::UiBuilder::new().max_rect(tabs.shrink2(Vec2::new(8.0, 2.0))).layout(Layout::left_to_right(Align::Max)));
                 tb.spacing_mut().item_spacing.x = 1.0;
-                if super::super::doc_tab(&mut tb, "✂  Tímalína", "Myndir og myndbönd kynningarinnar, í röð", !o.bottom_day) {
+                if super::super::doc_tab(&mut tb, crate::i18n::t("✂  Tímalína", "✂  Timeline"), crate::i18n::t("Myndir og myndbönd kynningarinnar, í röð", "The presentation's pictures and videos, in order"), !o.bottom_day) {
                     o.bottom_day = false;
                 }
-                if super::super::doc_tab(&mut tb, "📅  Dagskrá dagsins", "Hvað skjáahópurinn spilar á hverjum tíma dagsins – t.d. annað á kvöldin", o.bottom_day) {
+                if super::super::doc_tab(&mut tb, crate::i18n::t("📅  Dagskrá dagsins", "📅  The day's schedule"), crate::i18n::t("Hvað skjáahópurinn spilar á hverjum tíma dagsins – t.d. annað á kvöldin", "What the screen group plays at each time of day – e.g. something else in the evening"), o.bottom_day) {
                     o.bottom_day = true;
                 }
                 let rest = egui::Rect::from_min_max(egui::pos2(full.left(), tabs.bottom()), full.max);
@@ -504,22 +509,26 @@ impl App {
             .width_range(240.0..=640.0)
             .frame(egui::Frame::new().fill(c_card()).inner_margin(egui::Margin::same(8)))
             .show_inside(ui, |ui| {
-                ui.label(RichText::new("Efnissafn").size(15.0).color(Color32::WHITE));
-                ui.label(RichText::new("Dragðu skrá á tímalínuna: á milli atriða til að bæta við, ofan á atriði til að setja hana í staðinn.").small().color(c_muted()));
+                ui.label(RichText::new(crate::i18n::t("Efnissafn", "Content library")).size(15.0).color(Color32::WHITE));
+                ui.label(RichText::new(crate::i18n::t("Dragðu skrá á tímalínuna: á milli atriða til að bæta við, ofan á atriði til að setja hana í staðinn.", "Drag a file onto the timeline: between items to add it, onto an item to put it in its place.")).small().color(c_muted()));
                 ui.add_space(4.0);
                 if content.is_empty() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Sæki efnissafnið…").color(c_muted()));
+                        ui.label(RichText::new(crate::i18n::t("Sæki efnissafnið…", "Loading the content library…")).color(c_muted()));
                     });
                 } else {
                     o.side.draggable = true;
+                    // files the presentations use get a small mark and can't be deleted
+                    o.side.in_use = self.lib.usage.as_ref().map(|u| u.iter().map(|(k, v)| (k.clone(), v.iter().map(|(_, n)| n.clone()).collect())).collect()).unwrap_or_default();
                     let h = ui.available_height() - 4.0;
-                    side_event = o.side.show(ui, "pres-side", &content, None, false, h, &mut self.images);
+                    side_event = o.side.show(ui, "pres-side", &content, None, true, h, &mut self.images);
                 }
             });
         match side_event {
             Some(ExEvent::Activate(c)) | Some(ExEvent::Preview(c)) if c.media == "Image" || c.media == "Video" => todo.push(Do::Preview(c)),
+            Some(ExEvent::Rename(c)) => todo.push(Do::RenameContent(c)),
+            Some(ExEvent::Delete(files)) => todo.push(Do::DeleteContent(files)),
             _ => {}
         }
         // Files from Safn dropped on the content library go into the folder open there.
@@ -528,11 +537,11 @@ impl App {
             if ctx.pointer_latest_pos().is_some_and(|p| rect.contains(p)) {
                 let folder_label = {
                     let parts: Vec<&str> = o.side.path.split('\\').filter(|p| !p.is_empty()).collect();
-                    if parts.is_empty() { "Efnissafn".to_string() } else { format!("Efnissafn › {}", parts.join(" › ")) }
+                    if parts.is_empty() { crate::i18n::t("Efnissafn", "Content library").to_string() } else { crate::tf!("Efnissafn › {}", "Content › {}", parts.join(" › ")) }
                 };
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("pres-lib-drop")));
                 painter.rect_stroke(rect.shrink(3.0), CornerRadius::same(6), Stroke::new(2.0_f32, c_accent()), egui::StrokeKind::Inside);
-                painter.text(rect.center_bottom() - Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, format!("Slepptu til að hlaða upp í {folder_label}"), egui::FontId::proportional(14.0), Color32::WHITE);
+                painter.text(rect.center_bottom() - Vec2::new(0.0, 40.0), egui::Align2::CENTER_CENTER, crate::tf!("Slepptu til að hlaða upp í {folder_label}", "Drop to upload into {folder_label}"), egui::FontId::proportional(14.0), Color32::WHITE);
                 if ctx.input(|i| i.pointer.any_released()) {
                     if let Some(f) = crate::app::take_host_drag(ctx) {
                         todo.push(Do::UploadTo(f.0.clone(), o.side.path.clone()));
@@ -589,7 +598,7 @@ impl App {
             match t {
                 Do::Back => {
                     if self.lib.open.as_ref().is_some_and(|o| o.tl.dirty()) {
-                        self.toast("Óvistaðar breytingar á tímalínunni voru ekki birtar.", ToastKind::Info);
+                        self.toast(crate::i18n::t("Óvistaðar breytingar á tímalínunni voru ekki birtar.", "Unsaved changes on the timeline weren't published."), ToastKind::Info);
                     }
                     self.lib.open = None;
                 }
@@ -609,6 +618,8 @@ impl App {
                     }
                 }
                 Do::Preview(c) => self.preview_content(ctx, &c),
+                Do::RenameContent(c) => self.ask_rename_content(&c),
+                Do::DeleteContent(files) => self.ask_delete_content(files),
                 Do::Pick(k) => {
                     if let Some(o) = self.lib.open.as_mut() {
                         o.picking = Some(k);
@@ -616,13 +627,13 @@ impl App {
                 }
                 Do::Upload(files, at) => {
                     if !self.signed_in() {
-                        self.toast("Skráðu þig inn á BrightSign aðganginn til að hlaða upp efni", ToastKind::Error);
+                        self.toast(crate::i18n::t("Skráðu þig inn á BrightSign aðganginn til að hlaða upp efni", "Sign in to the BrightSign account to upload content"), ToastKind::Error);
                         continue;
                     }
                     let secs = self.lib.open.as_ref().map(|o| o.tl.default_secs()).unwrap_or(DEFAULT_SECS);
                     let media: Vec<std::path::PathBuf> = files.into_iter().filter(|p| matches!(super::super::files::media_of(p), "Image" | "Video")).collect();
                     if media.is_empty() {
-                        self.toast("Aðeins myndir og myndbönd fara á tímalínuna.", ToastKind::Error);
+                        self.toast(crate::i18n::t("Aðeins myndir og myndbönd fara á tímalínuna.", "Only pictures and videos go on the timeline."), ToastKind::Error);
                         continue;
                     }
                     if let Some(o) = self.lib.open.as_mut() {
@@ -631,7 +642,7 @@ impl App {
                             o.tl.pending.push((name, at + k, secs));
                         }
                     }
-                    self.toast(format!("Hleð upp {} skrá(m) í efnissafnið; þær fara á tímalínuna þegar þær eru komnar.", media.len()), ToastKind::Info);
+                    self.toast(crate::tf!("Hleð upp {} skrá(m) í efnissafnið; þær fara á tímalínuna þegar þær eru komnar.", "Uploading {} file(s) to the content library; they go on the timeline when they are in.", media.len()), ToastKind::Info);
                     self.upload_files(ctx, media);
                 }
                 Do::UploadTo(files, folder) => self.upload_files_to(ctx, files, &folder),
@@ -646,35 +657,35 @@ fn timeline_toolbar(tl: &mut Timeline, ui: &mut egui::Ui) {
     let bar = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.max_rect().width(), 38.0));
     ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0_f32, c_line()));
     let mut tb = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(10.0, 5.0))).layout(Layout::left_to_right(Align::Center)));
-    if tool_button(&mut tb, "undo", "Afturkalla (Ctrl+Z)", !tl.undo.is_empty(), false) {
+    if tool_button(&mut tb, "undo", crate::i18n::t("Afturkalla (Ctrl+Z)", "Undo (Ctrl+Z)"), !tl.undo.is_empty(), false) {
         tl.do_undo(false);
     }
-    if tool_button(&mut tb, "redo", "Endurgera (Ctrl+Shift+Z)", !tl.redo.is_empty(), false) {
+    if tool_button(&mut tb, "redo", crate::i18n::t("Endurgera (Ctrl+Shift+Z)", "Redo (Ctrl+Shift+Z)"), !tl.redo.is_empty(), false) {
         tl.do_undo(true);
     }
     tb.add_space(4.0);
     let (r, _) = tb.allocate_exact_size(Vec2::new(1.0, 18.0), egui::Sense::hover());
     tb.painter().rect_filled(r, 0.0, c_line());
     tb.add_space(4.0);
-    if tool_button(&mut tb, "delete", "Taka út (Delete)", tl.selected.is_some(), false) {
+    if tool_button(&mut tb, "delete", crate::i18n::t("Taka út (Delete)", "Take out (Delete)"), tl.selected.is_some(), false) {
         if let Some(k) = tl.selected {
             tl.remove(k);
         }
     }
     tb.add_space(10.0);
     let n = tl.clips.len();
-    tb.label(RichText::new(format!("{n} atriði · {}", clock(tl.duration()))).small().color(c_muted()));
+    tb.label(RichText::new(crate::tf!("{n} atriði · {}", "{n} items · {}", clock(tl.duration()))).small().color(c_muted()));
     if !tl.pending.is_empty() {
         tb.add_space(8.0);
         tb.spinner();
-        tb.label(RichText::new(format!("{} skrá(r) á leiðinni", tl.pending.len())).small().color(c_muted()));
+        tb.label(RichText::new(crate::tf!("{} skrá(r) á leiðinni", "{} file(s) on the way", tl.pending.len())).small().color(c_muted()));
     }
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(10.0, 5.0))).layout(Layout::right_to_left(Align::Center)));
-    if tool_button(&mut right, "fit", "Öll tímalínan í glugganum", true, false) {
+    if tool_button(&mut right, "fit", crate::i18n::t("Öll tímalínan í glugganum", "The whole timeline in the window"), true, false) {
         tl.zoom = tl.min_zoom;
         tl.scroll_x = 0.0;
     }
-    if tool_button(&mut right, "zoom_in", "Þysja inn (Ctrl + skrunhjól)", true, false) {
+    if tool_button(&mut right, "zoom_in", crate::i18n::t("Þysja inn (Ctrl + skrunhjól)", "Zoom in (Ctrl + scroll wheel)"), true, false) {
         tl.zoom = (tl.zoom * 1.25).min(400.0);
     }
     let mut lz = tl.zoom.clamp(tl.min_zoom, 400.0).ln();
@@ -683,7 +694,7 @@ fn timeline_toolbar(tl: &mut Timeline, ui: &mut egui::Ui) {
     if lz != before {
         tl.zoom = lz.exp();
     }
-    if tool_button(&mut right, "zoom_out", "Þysja út", true, false) {
+    if tool_button(&mut right, "zoom_out", crate::i18n::t("Þysja út", "Zoom out"), true, false) {
         tl.zoom = (tl.zoom / 1.25).max(tl.min_zoom);
     }
 }
@@ -777,8 +788,8 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
     // header
     let hr = egui::Rect::from_min_max(egui::pos2(area.left() + 6.0, row.top()), egui::pos2(lane_left - 6.0, row.bottom()));
     painter.rect_filled(hr, 4.0, c_card());
-    painter.text(hr.center() - Vec2::new(0.0, 7.0), egui::Align2::CENTER_CENTER, "Kynning", egui::FontId::proportional(11.5), c_text());
-    painter.text(hr.center() + Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, format!("{} atriði", tl.clips.len()), egui::FontId::proportional(10.0), TEXT_FAINT);
+    painter.text(hr.center() - Vec2::new(0.0, 7.0), egui::Align2::CENTER_CENTER, crate::i18n::t("Kynning", "Presentation"), egui::FontId::proportional(11.5), c_text());
+    painter.text(hr.center() + Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, crate::tf!("{} atriði", "{} items", tl.clips.len()), egui::FontId::proportional(10.0), TEXT_FAINT);
 
     let pointer = ctx.pointer_latest_pos();
     // where each clip is drawn (a clip being moved follows the pointer)
@@ -835,7 +846,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
         }
     }
     if tl.clips.is_empty() {
-        lp.text(row.center(), egui::Align2::CENTER_CENTER, "Dragðu myndir hingað til að byrja", egui::FontId::proportional(12.0), TEXT_FAINT);
+        lp.text(row.center(), egui::Align2::CENTER_CENTER, crate::i18n::t("Dragðu myndir hingað til að byrja", "Drag pictures here to start"), egui::FontId::proportional(12.0), TEXT_FAINT);
         lp.rect_stroke(row.shrink2(Vec2::new(8.0, 4.0)), 6.0, Stroke::new(1.0_f32, c_line()), egui::StrokeKind::Inside);
     }
 
@@ -857,7 +868,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
             Some(i) => {
                 let r = egui::Rect::from_min_max(egui::pos2(x_of(tl.start_of(i)), row.top()), egui::pos2(x_of(tl.start_of(i) + tl.clips[i].secs), row.bottom()));
                 lp.rect_stroke(r, 4.0, Stroke::new(2.5_f32, Color32::WHITE), egui::StrokeKind::Inside);
-                lp.text(r.center_bottom() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, "Setja í staðinn", egui::FontId::proportional(11.0), Color32::WHITE);
+                lp.text(r.center_bottom() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, crate::i18n::t("Setja í staðinn", "Put in its place"), egui::FontId::proportional(11.0), Color32::WHITE);
                 if released {
                     if let Some(c) = egui::DragAndDrop::take_payload::<ContentItem>(&ctx) {
                         tl.replace(i, (*c).clone());
@@ -872,7 +883,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
                 if released {
                     if let Some(c) = egui::DragAndDrop::take_payload::<ContentItem>(&ctx) {
                         if c.is_folder || !matches!(c.media.as_str(), "Image" | "Video") {
-                            todo.push(Do::Toast(format!("„{}“ getur ekki farið á tímalínuna; aðeins myndir og myndbönd.", c.name)));
+                            todo.push(Do::Toast(crate::tf!("„{}“ getur ekki farið á tímalínuna; aðeins myndir og myndbönd.", "“{}” can't go on the timeline; only pictures and videos.", c.name)));
                         } else {
                             let secs = tl.default_secs();
                             tl.checkpoint();
@@ -964,22 +975,22 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
     let menu_clip = resp.interact_pointer_pos().and_then(|p| hit(p, tl)).map(|(i, _)| i).or(tl.selected);
     resp.context_menu(|ui| {
         if let Some(i) = menu_clip {
-            if ui.button("Setja aðra skrá í staðinn…").clicked() {
+            if ui.button(crate::i18n::t("Setja aðra skrá í staðinn…", "Put another file in its place…")).clicked() {
                 todo.push(Do::Pick(i));
                 ui.close_menu();
             }
-            if ui.button("Forskoða").clicked() {
+            if ui.button(crate::i18n::t("Forskoða", "Preview")).clicked() {
                 if let Some(c) = tl.clips.get(i) {
                     todo.push(Do::Preview(c.item.clone()));
                 }
                 ui.close_menu();
             }
-            if ui.button("Taka út").clicked() {
+            if ui.button(crate::i18n::t("Taka út", "Take out")).clicked() {
                 tl.remove(i);
                 ui.close_menu();
             }
         } else {
-            ui.label(RichText::new("Dragðu skrár hingað úr Efnissafni eða Safni").color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Dragðu skrár hingað úr Efnissafni eða Safni", "Drag files here from the content library or the library")).color(c_muted()));
         }
     });
 
@@ -1021,7 +1032,7 @@ fn draw_clip(p: &egui::Painter, r: egui::Rect, c: &Slide, selected: bool, images
     } else {
         explorer::paint_icon(&inner, egui::Rect::from_center_size(egui::pos2((r.left() + 22.0).min(r.center().x), r.center().y), Vec2::splat(22.0)), &c.kind);
     }
-    let time = if c.timed { format!("{:.0} s", c.secs) } else { "til enda".to_string() };
+    let time = if c.timed { format!("{:.0} s", c.secs) } else { crate::i18n::t("til enda", "to the end").to_string() };
     let text = format!("{}  {time}", c.item.name);
     let g = inner.layout_no_wrap(text, egui::FontId::proportional(10.5), Color32::WHITE);
     let chip = egui::Rect::from_min_size(egui::pos2(r.left() + 3.0, r.top() + 3.0), g.size() + Vec2::new(8.0, 2.0));
@@ -1056,7 +1067,7 @@ fn player_pane(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::ImageC
     let full = ui.max_rect();
     let head = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), 30.0));
     ui.painter().rect_filled(head, 0.0, c_card());
-    ui.painter().text(head.left_center() + Vec2::new(12.0, 0.0), egui::Align2::LEFT_CENTER, "Spilari", egui::FontId::proportional(13.0), Color32::WHITE);
+    ui.painter().text(head.left_center() + Vec2::new(12.0, 0.0), egui::Align2::LEFT_CENTER, crate::i18n::t("Spilari", "Player"), egui::FontId::proportional(13.0), Color32::WHITE);
     let foot = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - 40.0), full.max);
     let pic = egui::Rect::from_min_max(egui::pos2(full.left() + 12.0, head.bottom() + 12.0), egui::pos2(full.right() - 12.0, foot.top() - 12.0));
     let p = ui.painter();
@@ -1075,11 +1086,15 @@ fn player_pane(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::ImageC
                 None => explorer::paint_icon(p, egui::Rect::from_center_size(screen.center(), Vec2::splat(48.0)), &c.kind),
             }
             if c.kind != "Image" {
-                p.text(screen.left_top() + Vec2::new(10.0, 10.0), egui::Align2::LEFT_TOP, "▶ Myndband – spilast til enda", egui::FontId::proportional(12.0), Color32::WHITE);
+                p.text(screen.left_top() + Vec2::new(10.0, 10.0), egui::Align2::LEFT_TOP, crate::i18n::t("▶ Myndband – spilast til enda", "▶ Video – plays to the end"), egui::FontId::proportional(12.0), Color32::WHITE);
+                // the real video: fetched once and played by ReelNotes here (app.rs timeline_video)
+                if c.kind == "Video" && !c.item.file_url.is_empty() {
+                    crate::app::set_video_slot(ui.ctx(), Some(crate::app::VideoSlot { rect: pic, id: c.item.id.clone(), url: c.item.file_url.clone(), name: c.item.name.clone() }));
+                }
             }
         }
         None => {
-            p.text(pic.center(), egui::Align2::CENTER_CENTER, "Engin atriði á tímalínunni", egui::FontId::proportional(14.0), c_muted());
+            p.text(pic.center(), egui::Align2::CENTER_CENTER, crate::i18n::t("Engin atriði á tímalínunni", "No items on the timeline"), egui::FontId::proportional(14.0), c_muted());
         }
     }
     // transport
@@ -1088,7 +1103,7 @@ fn player_pane(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::ImageC
     bar.label(RichText::new(format!("{}  /  {}", clock(tl.playhead), clock(tl.duration()))).monospace().color(c_accent()));
     bar.add_space(12.0);
     let icon = if tl.playing { "pause" } else { "play" };
-    if tool_button(&mut bar, icon, if tl.playing { "Stöðva (bilslá)" } else { "Spila tímalínuna (bilslá)" }, !tl.clips.is_empty(), false) {
+    if tool_button(&mut bar, icon, if tl.playing { crate::i18n::t("Stöðva (bilslá)", "Stop (space)") } else { crate::i18n::t("Spila tímalínuna (bilslá)", "Play the timeline (space)") }, !tl.clips.is_empty(), false) {
         tl.playing = !tl.playing;
         tl.last_tick = None;
     }
@@ -1097,7 +1112,7 @@ fn player_pane(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::ImageC
         bar.add(egui::Label::new(RichText::new(&c.item.name).small().color(c_muted())).truncate());
         let item = c.item.clone();
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(foot.shrink2(Vec2::new(12.0, 6.0))).layout(Layout::right_to_left(Align::Center)));
-        if right.add(secondary_btn("Forskoða skrána")).clicked() {
+        if right.add(secondary_btn(crate::i18n::t("Forskoða skrána", "Preview the file"))).clicked() {
             todo.push(Do::Preview(item));
         }
     }
@@ -1105,7 +1120,7 @@ fn player_pane(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::ImageC
 
 /// The chosen item, or the presentation when nothing is chosen (ReelNotes' Details pane).
 fn details_pane(o: &mut OpenPres, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
-    ui.label(RichText::new("Nánar").size(15.0).color(Color32::WHITE));
+    ui.label(RichText::new(crate::i18n::t("Nánar", "Details")).size(15.0).color(Color32::WHITE));
     ui.add_space(6.0);
     let grid_row = |ui: &mut egui::Ui, k: &str, v: String| {
         ui.label(RichText::new(k).color(c_muted()));
@@ -1123,27 +1138,27 @@ fn details_pane(o: &mut OpenPres, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
             let mut right = false;
             {
                 let c = &o.tl.clips[i];
-                ui.label(RichText::new(format!("Atriði {} af {n}", i + 1)).strong());
+                ui.label(RichText::new(crate::tf!("Atriði {} af {n}", "Item {} of {n}", i + 1)).strong());
                 egui::Grid::new("pres-clip").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    grid_row(ui, "Skrá", c.item.name.clone());
-                    grid_row(ui, "Tegund", media_is(&c.kind).to_string());
+                    grid_row(ui, crate::i18n::t("Skrá", "File"), c.item.name.clone());
+                    grid_row(ui, crate::i18n::t("Tegund", "Type"), media_is(&c.kind).to_string());
                     if c.item.size > 0 {
-                        grid_row(ui, "Stærð", size_text(c.item.size));
+                        grid_row(ui, crate::i18n::t("Stærð", "Size"), size_text(c.item.size));
                     }
-                    grid_row(ui, "Byrjar", clock(start));
-                    ui.label(RichText::new("Sýningartími").color(c_muted()));
+                    grid_row(ui, crate::i18n::t("Byrjar", "Starts"), clock(start));
+                    ui.label(RichText::new(crate::i18n::t("Sýningartími", "Display time")).color(c_muted()));
                     if c.timed {
                         let mut secs = c.secs.round() as u32;
-                        if ui.add(egui::DragValue::new(&mut secs).range(1..=3600).suffix(" sek").speed(0.2)).changed() {
+                        if ui.add(egui::DragValue::new(&mut secs).range(1..=3600).suffix(crate::i18n::t(" sek", " s")).speed(0.2)).changed() {
                             change = Some(secs as f64);
                         }
                     } else {
-                        ui.label(RichText::new("spilast til enda").color(c_text()));
+                        ui.label(RichText::new(crate::i18n::t("spilast til enda", "plays to the end")).color(c_text()));
                     }
                     ui.end_row();
                     if c.state.is_none() {
                         ui.label("");
-                        ui.label(RichText::new("Nýtt – ekki vistað").small().color(c_green()));
+                        ui.label(RichText::new(crate::i18n::t("Nýtt – ekki vistað", "New – not saved")).small().color(c_green()));
                         ui.end_row();
                     }
                 });
@@ -1156,24 +1171,24 @@ fn details_pane(o: &mut OpenPres, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
             }
             ui.add_space(10.0);
             let w = ui.available_width();
-            if ui.add_sized([w, 28.0], primary_btn("Setja aðra skrá í staðinn…")).clicked() {
+            if ui.add_sized([w, 28.0], primary_btn(crate::i18n::t("Setja aðra skrá í staðinn…", "Put another file in its place…"))).clicked() {
                 todo.push(Do::Pick(i));
             }
             ui.horizontal(|ui| {
                 let bw = (w - 8.0) / 2.0;
-                if ui.add_enabled(i > 0, egui::Button::new("◀ Fyrr").min_size(Vec2::new(bw, 26.0))).clicked() {
+                if ui.add_enabled(i > 0, egui::Button::new(crate::i18n::t("◀ Fyrr", "◀ Earlier")).min_size(Vec2::new(bw, 26.0))).clicked() {
                     left = true;
                 }
-                if ui.add_enabled(i + 1 < n, egui::Button::new("Síðar ▶").min_size(Vec2::new(bw, 26.0))).clicked() {
+                if ui.add_enabled(i + 1 < n, egui::Button::new(crate::i18n::t("Síðar ▶", "Later ▶")).min_size(Vec2::new(bw, 26.0))).clicked() {
                     right = true;
                 }
             });
             ui.horizontal(|ui| {
                 let bw = (w - 8.0) / 2.0;
-                if ui.add_sized([bw, 26.0], secondary_btn("Forskoða")).clicked() {
+                if ui.add_sized([bw, 26.0], secondary_btn(crate::i18n::t("Forskoða", "Preview"))).clicked() {
                     todo.push(Do::Preview(o.tl.clips[i].item.clone()));
                 }
-                if ui.add_sized([bw, 26.0], danger_btn("Taka út")).clicked() {
+                if ui.add_sized([bw, 26.0], danger_btn(crate::i18n::t("Taka út", "Take out"))).clicked() {
                     remove = true;
                 }
             });
@@ -1188,33 +1203,33 @@ fn details_pane(o: &mut OpenPres, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
             }
         }
         None => {
-            ui.label(RichText::new("Kynning").strong());
+            ui.label(RichText::new(crate::i18n::t("Kynning", "Presentation")).strong());
             if let Some(d) = &o.detail {
                 let model = d.entity.get("deviceModel").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let status = d.entity.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 egui::Grid::new("pres-info").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    grid_row(ui, "Nafn", o.name.clone());
-                    grid_row(ui, "Spilari", model);
-                    grid_row(ui, "Staða", status);
-                    grid_row(ui, "Hópar", if d.groups.is_empty() { "–".into() } else { d.groups.join(", ") });
+                    grid_row(ui, crate::i18n::t("Nafn", "Name"), o.name.clone());
+                    grid_row(ui, crate::i18n::t("Spilari", "Player"), model);
+                    grid_row(ui, crate::i18n::t("Staða", "Status"), status);
+                    grid_row(ui, crate::i18n::t("Hópar", "Groups"), if d.groups.is_empty() { "–".into() } else { d.groups.join(", ") });
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Upplýsingar").strong());
+                ui.label(RichText::new(crate::i18n::t("Upplýsingar", "Information")).strong());
                 egui::Grid::new("pres-stats").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    grid_row(ui, "Lengd", clock(o.tl.duration()));
-                    grid_row(ui, "Atriði", o.tl.clips.len().to_string());
-                    grid_row(ui, "Myndir", o.tl.clips.iter().filter(|c| c.kind == "Image").count().to_string());
-                    grid_row(ui, "Myndbönd", o.tl.clips.iter().filter(|c| c.kind == "Video").count().to_string());
+                    grid_row(ui, crate::i18n::t("Lengd", "Length"), clock(o.tl.duration()));
+                    grid_row(ui, crate::i18n::t("Atriði", "Items"), o.tl.clips.len().to_string());
+                    grid_row(ui, crate::i18n::t("Myndir", "Pictures"), o.tl.clips.iter().filter(|c| c.kind == "Image").count().to_string());
+                    grid_row(ui, crate::i18n::t("Myndbönd", "Videos"), o.tl.clips.iter().filter(|c| c.kind == "Video").count().to_string());
                 });
             }
             ui.add_space(10.0);
-            ui.label(RichText::new("Veldu atriði á tímalínunni til að breyta því. Dragðu hægri brún myndar til að breyta því hve lengi hún sést, og atriðið sjálft til að færa það.").small().color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Veldu atriði á tímalínunni til að breyta því. Dragðu hægri brún myndar til að breyta því hve lengi hún sést, og atriðið sjálft til að færa það.", "Choose an item on the timeline to change it. Drag a picture's right edge to change how long it shows, and the item itself to move it.")).small().color(c_muted()));
         }
     }
     if o.tl.dirty() {
         ui.add_space(14.0);
         ui.separator();
-        ui.label(RichText::new("Óvistaðar breytingar").color(c_orange()));
+        ui.label(RichText::new(crate::i18n::t("Óvistaðar breytingar", "Unsaved changes")).color(c_orange()));
         for ch in o.tl.changes().into_iter().take(8) {
             ui.label(RichText::new(ch).small().color(c_text()));
         }

@@ -28,8 +28,8 @@ pub type Session = std::sync::Arc<std::sync::Mutex<Option<Tokens>>>;
 
 /// Current tokens from the session, refreshed first when they are about to run out.
 pub fn session_tokens(session: &Session) -> Result<Tokens, String> {
-    let mut guard = session.lock().map_err(|_| "Innskráning ekki tiltæk.".to_string())?;
-    let t = guard.as_ref().ok_or("Þú ert ekki skráð(ur) inn á BrightSign aðganginn.")?;
+    let mut guard = session.lock().map_err(|_| crate::i18n::t("Innskráning ekki tiltæk.", "Sign-in isn't available.").to_string())?;
+    let t = guard.as_ref().ok_or(crate::i18n::t("Þú ert ekki skráð(ur) inn á BrightSign aðganginn.", "You aren't signed in to the BrightSign account."))?;
     let fresh = fresh(t)?;
     *guard = Some(fresh.clone());
     Ok(fresh)
@@ -58,32 +58,32 @@ pub fn relay(t: &Tokens, serial: &str, method: &str, route: &str, data: Option<&
     let text = match resp {
         Ok(r) => r.into_string().unwrap_or_default(),
         Err(ureq::Error::Status(401, _)) | Err(ureq::Error::Status(403, _)) => {
-            return Err("BSN.cloud hafnaði beiðninni. Skráðu þig inn aftur.".into())
+            return Err(crate::i18n::t("BSN.cloud hafnaði beiðninni. Skráðu þig inn aftur.", "BSN.cloud refused the request. Sign in again.").into())
         }
         // The original treats 404 from a DWS route as "this player doesn't have it".
-        Err(ureq::Error::Status(404, _)) => return Err("Spilarinn styður ekki þessa aðgerð.".into()),
+        Err(ureq::Error::Status(404, _)) => return Err(crate::i18n::t("Spilarinn styður ekki þessa aðgerð.", "The player doesn't support this.").into()),
         Err(ureq::Error::Status(408, _)) | Err(ureq::Error::Status(504, _)) => {
-            return Err("Spilarinn svaraði ekki í gegnum BSN.cloud (er kveikt á honum?).".into())
+            return Err(crate::i18n::t("Spilarinn svaraði ekki í gegnum BSN.cloud (er kveikt á honum?).", "The player didn't answer through BSN.cloud (is it on?).").into())
         }
         Err(ureq::Error::Status(code, r)) => {
             let body = r.into_string().unwrap_or_default();
             let msg = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| v.pointer("/data/error/message").or_else(|| v.pointer("/error/message")).or_else(|| v.get("message")).and_then(|m| m.as_str()).map(String::from));
-            return Err(msg.unwrap_or_else(|| format!("BSN.cloud svaraði með villu ({code}).")));
+            return Err(msg.unwrap_or_else(|| crate::tf!("BSN.cloud svaraði með villu ({code}).", "BSN.cloud answered with an error ({code}).")));
         }
         Err(e) => return Err(transport_error(e)),
     };
-    let v: Value = serde_json::from_str(&text).map_err(|_| "Óvænt svar frá spilaranum í gegnum BSN.cloud.".to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| crate::i18n::t("Óvænt svar frá spilaranum í gegnum BSN.cloud.", "Unexpected answer from the player through BSN.cloud.").to_string())?;
     if let Some(m) = v.pointer("/data/error/message").or_else(|| v.pointer("/error/message")) {
-        return Err(m.as_str().unwrap_or("Villa frá spilaranum").to_string());
+        return Err(m.as_str().unwrap_or(crate::i18n::t("Villa frá spilaranum", "Error from the player")).to_string());
     }
     if let Some(status) = v.pointer("/data/status").and_then(|s| s.as_u64()) {
         if status == 404 && v.pointer("/data/result").is_none() {
-            return Err("Spilarinn styður ekki þessa aðgerð.".into());
+            return Err(crate::i18n::t("Spilarinn styður ekki þessa aðgerð.", "The player doesn't support this.").into());
         }
         if status >= 400 && v.pointer("/data/result").is_none() {
-            return Err(format!("Spilarinn svaraði með villu ({status})."));
+            return Err(crate::tf!("Spilarinn svaraði með villu ({status}).", "The player answered with an error ({status})."));
         }
     }
     Ok(v.pointer("/data/result").or_else(|| v.get("result")).cloned().unwrap_or(v))
@@ -166,19 +166,19 @@ fn agent() -> ureq::Agent {
 fn token_request(form: &[(&str, &str)]) -> Result<Tokens, String> {
     let resp = agent().post(&format!("{}/token", realm_url())).set("Accept", "application/json").send_form(form);
     let v: Value = match resp {
-        Ok(r) => serde_json::from_str(&r.into_string().unwrap_or_default()).map_err(|_| "Óvænt svar frá innskráningarþjóni.".to_string())?,
+        Ok(r) => serde_json::from_str(&r.into_string().unwrap_or_default()).map_err(|_| crate::i18n::t("Óvænt svar frá innskráningarþjóni.", "Unexpected answer from the sign-in server.").to_string())?,
         Err(ureq::Error::Status(code, r)) => {
             let body: Value = serde_json::from_str(&r.into_string().unwrap_or_default()).unwrap_or(Value::Null);
             let msg = body.get("error_description").and_then(|x| x.as_str()).unwrap_or("");
             return Err(if code == 400 || code == 401 {
-                format!("Innskráning tókst ekki. {msg}").trim().to_string()
+                crate::tf!("Innskráning tókst ekki. {msg}", "Sign-in failed. {msg}").trim().to_string()
             } else {
-                format!("Innskráningarþjónn svaraði með villu ({code}).")
+                crate::tf!("Innskráningarþjónn svaraði með villu ({code}).", "The sign-in server answered with an error ({code}).")
             });
         }
         Err(e) => return Err(transport_error(e)),
     };
-    let access = v.get("access_token").and_then(|x| x.as_str()).ok_or("Ekkert aðgangslykill barst.")?.to_string();
+    let access = v.get("access_token").and_then(|x| x.as_str()).ok_or(crate::i18n::t("Ekkert aðgangslykill barst.", "No access key arrived."))?.to_string();
     let refresh = v.get("refresh_token").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let expires = v.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(300);
     let id_token = v.get("id_token").and_then(|x| x.as_str()).unwrap_or(&access).to_string();
@@ -190,13 +190,13 @@ pub fn transport_error(e: ureq::Error) -> String {
     let detail = e.to_string();
     let lower = detail.to_ascii_lowercase();
     let plain = if lower.contains("dns") || lower.contains("resolve") {
-        "Fann ekki BSN.cloud á netinu. Er tölvan nettengd?"
+        crate::i18n::t("Fann ekki BSN.cloud á netinu. Er tölvan nettengd?", "Couldn't find BSN.cloud on the internet. Is the computer online?")
     } else if lower.contains("timed out") || lower.contains("timeout") {
-        "BSN.cloud svaraði ekki í tæka tíð. Reyndu aftur."
+        crate::i18n::t("BSN.cloud svaraði ekki í tæka tíð. Reyndu aftur.", "BSN.cloud didn't answer in time. Try again.")
     } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("https") {
-        "Örugg tenging við BSN.cloud tókst ekki (eldveggur eða vírusvörn gæti verið að trufla)."
+        crate::i18n::t("Örugg tenging við BSN.cloud tókst ekki (eldveggur eða vírusvörn gæti verið að trufla).", "A secure connection to BSN.cloud failed (a firewall or antivirus may be in the way).")
     } else {
-        "Næ ekki sambandi við BSN.cloud. Er tölvan nettengd?"
+        crate::i18n::t("Næ ekki sambandi við BSN.cloud. Er tölvan nettengd?", "Can't reach BSN.cloud. Is the computer online?")
     };
     format!("{plain}\n({detail})")
 }
@@ -225,12 +225,12 @@ pub fn finish_login(pending: &PendingLogin, redirect: &str) -> Result<Tokens, St
         }
     }
     if let Some(e) = error {
-        return Err(format!("Innskráning tókst ekki: {e}"));
+        return Err(crate::tf!("Innskráning tókst ekki: {e}", "Sign-in failed: {e}"));
     }
     if state.as_deref() != Some(pending.state.as_str()) {
-        return Err("Innskráningin passaði ekki. Reyndu aftur.".into());
+        return Err(crate::i18n::t("Innskráningin passaði ekki. Reyndu aftur.", "The sign-in didn't match. Try again.").into());
     }
-    let code = code.ok_or("Innskráningin skilaði engum kóða.")?;
+    let code = code.ok_or(crate::i18n::t("Innskráningin skilaði engum kóða.", "The sign-in returned no code."))?;
     token_request(&[
         ("grant_type", "authorization_code"),
         ("client_id", CLIENT_ID),
@@ -246,10 +246,10 @@ pub fn fresh(t: &Tokens) -> Result<Tokens, String> {
         return Ok(t.clone());
     }
     if t.refresh.is_empty() {
-        return Err("Innskráningin er útrunnin. Skráðu þig inn aftur.".into());
+        return Err(crate::i18n::t("Innskráningin er útrunnin. Skráðu þig inn aftur.", "The sign-in has expired. Sign in again.").into());
     }
     let mut n = token_request(&[("grant_type", "refresh_token"), ("client_id", CLIENT_ID), ("refresh_token", &t.refresh)])
-        .map_err(|_| "Innskráningin er útrunnin. Skráðu þig inn aftur.".to_string())?;
+        .map_err(|_| crate::i18n::t("Innskráningin er útrunnin. Skráðu þig inn aftur.", "The sign-in has expired. Sign in again.").to_string())?;
     if n.email.is_empty() {
         n.email = t.email.clone();
     }
@@ -280,13 +280,13 @@ pub fn api(t: &Tokens, method: &str, path: &str, body: Option<Value>) -> Result<
             if text.trim().is_empty() {
                 Ok(Value::Null)
             } else {
-                serde_json::from_str(&text).map_err(|_| "Óvænt svar frá BSN.cloud.".to_string())
+                serde_json::from_str(&text).map_err(|_| crate::i18n::t("Óvænt svar frá BSN.cloud.", "Unexpected answer from BSN.cloud.").to_string())
             }
         }
         Err(ureq::Error::Status(401, _)) | Err(ureq::Error::Status(403, _)) => {
-            Err("BSN.cloud hafnaði beiðninni. Skráðu þig inn aftur.".into())
+            Err(crate::i18n::t("BSN.cloud hafnaði beiðninni. Skráðu þig inn aftur.", "BSN.cloud refused the request. Sign in again.").into())
         }
-        Err(ureq::Error::Status(code, _)) => Err(format!("BSN.cloud svaraði með villu ({code}).")),
+        Err(ureq::Error::Status(code, _)) => Err(crate::tf!("BSN.cloud svaraði með villu ({code}).", "BSN.cloud answered with an error ({code}).")),
         Err(e) => Err(transport_error(e)),
     }
 }
@@ -352,7 +352,7 @@ pub fn device_id_for_serial(t: &Tokens, serial: &str) -> Result<String, String> 
         .find(|d| d.serial == serial)
         .map(|d| d.id)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| format!("Skjárinn {serial} fannst ekki í BrightSign aðganginum."))
+        .ok_or_else(|| crate::tf!("Skjárinn {serial} fannst ekki í BrightSign aðganginum.", "The screen {serial} wasn't found in the BrightSign account."))
 }
 
 pub fn devices(t: &Tokens) -> Result<Vec<CloudDevice>, String> {
@@ -437,7 +437,7 @@ mod tests {
         let t = Tokens { access: "not-a-token".into(), refresh: String::new(), expires_at: Instant::now(), email: String::new() };
         let r = relay(&t, "XXXX00000000", "GET", "/v1/health", None, 5);
         let e = r.err().unwrap_or_default();
-        assert!(e.contains("Skráðu þig inn aftur"), "{e}");
+        assert!(e.contains(crate::i18n::t("Skráðu þig inn aftur", "Sign in again")), "{e}");
     }
 
     #[test]

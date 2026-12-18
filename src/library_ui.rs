@@ -45,6 +45,8 @@ pub(super) enum LibMsg {
     PlayerDetail { id: String, result: Result<PresentationDetail, String> },
     /// A screen was moved to another group (by serial number).
     Moved { serial: String, group_id: String, group_name: String, name: String, result: Result<(), String>, from: Option<String> },
+    /// Which presentations use each content file.
+    Usage(Result<std::collections::HashMap<String, Vec<(String, String)>>, String>),
     /// A group or presentation made or deleted (texts for success and failure; what to read again).
     Changed { ok: String, fail: String, result: Result<(), String>, groups: bool, presentations: bool },
 }
@@ -153,6 +155,10 @@ pub(super) struct Library {
     pub(super) name_dialog: Option<NameDialog>,
     /// "Eyða hópnum…" / "Eyða kynningunni…": waiting for a yes.
     pub(super) delete_ask: Option<DeleteAsk>,
+    /// Which presentations use each content file (file id → presentation id and name), and
+    /// whether it is being read.
+    pub(super) usage: Option<std::collections::HashMap<String, Vec<(String, String)>>>,
+    pub(super) loading_usage: bool,
     /// Share of the screens column the screen groups take (the line under them is dragged to
     /// move it; 0 = not chosen yet).
     pub(super) groups_frac: f32,
@@ -194,10 +200,10 @@ const WEEK_ORDER: [usize; 7] = [1, 2, 3, 4, 5, 6, 0];
 
 fn days_is(mask: u8) -> String {
     match mask {
-        127 => "Alla daga".into(),
-        62 => "Virka daga".into(),
-        65 => "Um helgar".into(),
-        0 => "Engan dag".into(),
+        127 => crate::i18n::t("Alla daga", "Every day").into(),
+        62 => crate::i18n::t("Virka daga", "Weekdays").into(),
+        65 => crate::i18n::t("Um helgar", "Weekends").into(),
+        0 => crate::i18n::t("Engan dag", "No day").into(),
         m => WEEK_ORDER.iter().filter(|&&i| m & (1 << i) != 0).map(|&i| DAYS_IS[i]).collect::<Vec<_>>().join(", "),
     }
 }
@@ -227,12 +233,12 @@ fn parse_hm(s: &str) -> Option<u32> {
 
 fn media_is(m: &str) -> &str {
     match m {
-        "Image" => "Mynd",
-        "Video" => "Myndband",
-        "Audio" => "Hljóð",
-        "Font" => "Letur",
-        "Text" => "Texti",
-        "WebPage" | "DeviceWebPage" => "Vefsíða",
+        "Image" => crate::i18n::t("Mynd", "Picture"),
+        "Video" => crate::i18n::t("Myndband", "Video"),
+        "Audio" => crate::i18n::t("Hljóð", "Audio"),
+        "Font" => crate::i18n::t("Letur", "Font"),
+        "Text" => crate::i18n::t("Texti", "Text"),
+        "WebPage" | "DeviceWebPage" => crate::i18n::t("Vefsíða", "Web page"),
         "" => "—",
         other => other,
     }
@@ -240,13 +246,13 @@ fn media_is(m: &str) -> &str {
 
 /// A plain sentence for one schedule entry in BSN format.
 fn describe(e: &Value) -> (String, String) {
-    let name = e.get("presentationName").and_then(|x| x.as_str()).unwrap_or("Kynning").to_string();
+    let name = e.get("presentationName").and_then(|x| x.as_str()).unwrap_or(crate::i18n::t("Kynning", "Presentation")).to_string();
     let recurring = e.get("isRecurrent").and_then(|x| x.as_bool()).unwrap_or(false);
     let start = e.get("startTime").and_then(|x| x.as_str()).unwrap_or("00:00:00");
     let minutes = library::duration_minutes(e.get("duration").and_then(|x| x.as_str()).unwrap_or("1.00:00:00"));
     let start_m = parse_hm(&start[..start.len().min(5)]).unwrap_or(0);
     let time = if minutes >= 1440 {
-        "allan daginn".to_string()
+        crate::i18n::t("allan daginn", "all day").to_string()
     } else {
         let end = (start_m + minutes) % 1440;
         format!("kl. {:02}:{:02}–{:02}:{:02}", start_m / 60, start_m % 60, end / 60, end % 60)
@@ -259,7 +265,7 @@ fn describe(e: &Value) -> (String, String) {
         let to = e.get("recurrenceEndDate").and_then(|x| x.as_str()).map(date_text);
         match to {
             Some(t) if !t.is_empty() => w.push_str(&format!(" · {from}–{t}")),
-            _ if !from.is_empty() => w.push_str(&format!(" · frá {from}")),
+            _ if !from.is_empty() => w.push_str(&crate::tf!(" · frá {from}", " · from {from}")),
             _ => {}
         }
         w
@@ -268,7 +274,7 @@ fn describe(e: &Value) -> (String, String) {
         format!("{d}, {time}")
     };
     if interrupt {
-        when.push_str(" · grípur inn í");
+        when.push_str(crate::i18n::t(" · grípur inn í", " · interrupts"));
     }
     (name, when)
 }
@@ -334,7 +340,7 @@ pub(super) fn sample_plan() -> (Vec<Presentation>, Vec<Group>) {
         entity: serde_json::json!({ "id": id, "name": name, "devicesCount": devices, "schedule": schedule }),
     };
     let groups = vec![
-        group("10", "Allir skjáir", 4, vec![entry(1, true, 127, 0, 1440, false)]),
+        group("10", crate::i18n::t("Allir skjáir", "All screens"), 4, vec![entry(1, true, 127, 0, 1440, false)]),
         group("11", "Kaffibar", 2, vec![entry(0, true, 62, 7 * 60, 11 * 60, false), entry(2, true, 65, 9 * 60, 10 * 60, false), entry(3, false, 0, 12 * 60, 120, true)]),
         group("12", "Fundarsalir", 3, vec![]),
     ];
@@ -409,9 +415,9 @@ impl Library {
     pub(super) fn drop_folder_label(&self) -> String {
         let parts: Vec<&str> = self.explorer.path.split('\\').filter(|p| !p.is_empty()).collect();
         if parts.is_empty() {
-            "Efnissafn".into()
+            crate::i18n::t("Efnissafn", "Content library").into()
         } else {
-            format!("Efnissafn › {}", parts.join(" › "))
+            crate::tf!("Efnissafn › {}", "Content › {}", parts.join(" › "))
         }
     }
 }
@@ -461,7 +467,7 @@ impl App {
     /// there is replaced).
     pub(super) fn upload_files_to(&mut self, ctx: &egui::Context, files: Vec<PathBuf>, target: &str) {
         if !self.signed_in() {
-            self.toast("Skráðu þig inn á BrightSign aðganginn til að hlaða upp efni", ToastKind::Error);
+            self.toast(crate::i18n::t("Skráðu þig inn á BrightSign aðganginn til að hlaða upp efni", "Sign in to the BrightSign account to upload content"), ToastKind::Error);
             return;
         }
         for path in files.into_iter().filter(|p| p.is_file()) {
@@ -493,6 +499,10 @@ impl App {
     }
 
     pub(super) fn on_lib(&mut self, ctx: &egui::Context, m: LibMsg) {
+        // a presentation published again or files deleted: which files are in use is read again
+        if matches!(m, LibMsg::Republished { .. } | LibMsg::Deleted { .. }) {
+            self.lib.usage = None;
+        }
         let lib = &mut self.lib;
         match m {
             LibMsg::Content(r) => {
@@ -540,7 +550,7 @@ impl App {
                 // A new file can be undone (it's deleted again, after asking).
                 if let (Ok(UploadResult::Uploaded(_)), Some(j)) = (&result, lib.uploads.get(job)) {
                     if j.record {
-                        let (label, refs, files) = (format!("Hlaðið upp „{}“", j.name), vec![(j.folder.clone(), j.name.clone())], vec![(j.path.clone(), j.folder.clone())]);
+                        let (label, refs, files) = (crate::tf!("Hlaðið upp „{}“", "Uploaded “{}”", j.name), vec![(j.folder.clone(), j.name.clone())], vec![(j.path.clone(), j.folder.clone())]);
                         self.record(label, vec![undo::Op::DeleteFiles { refs }], Some(vec![undo::Op::Upload { files }]));
                     }
                 }
@@ -549,21 +559,21 @@ impl App {
                     Some(j) => {
                         j.frac = 1.0;
                         let r = match &result {
-                            Ok(UploadResult::Uploaded(_)) => Ok("Komið í efnissafnið".to_string()),
-                            Ok(UploadResult::AlreadyThere) => Ok("Var þegar í efnissafninu (eins skrá)".to_string()),
+                            Ok(UploadResult::Uploaded(_)) => Ok(crate::i18n::t("Komið í efnissafnið", "In the content library").to_string()),
+                            Ok(UploadResult::AlreadyThere) => Ok(crate::i18n::t("Var þegar í efnissafninu (eins skrá)", "Already in the content library (the same file)").to_string()),
                             Ok(UploadResult::Replaced { presentations, failed, temp_name }) => {
                                 let mut t = if *presentations == 0 {
-                                    "Eldri útgáfu skipt út (engin kynning notaði hana)".to_string()
+                                    crate::i18n::t("Eldri útgáfu skipt út (engin kynning notaði hana)", "Older version replaced (no presentation used it)").to_string()
                                 } else {
-                                    format!("Skipt út – {presentations} kynning(ar) birtar aftur; skjáirnir sýna nýju útgáfuna við næstu tengingu")
+                                    crate::tf!("Skipt út – {presentations} kynning(ar) birtar aftur; skjáirnir sýna nýju útgáfuna við næstu tengingu", "Replaced – {presentations} presentation(s) published again; the screens show the new version when they next connect")
                                 };
                                 if let Some(n) = temp_name {
-                                    t.push_str(&format!(". BSN.cloud leyfði ekki sama nafn, svo nýja skráin heitir „{n}“"));
+                                    t.push_str(&crate::tf!(". BSN.cloud leyfði ekki sama nafn, svo nýja skráin heitir „{n}“", ". BSN.cloud didn't allow the same name, so the new file is called “{n}”"));
                                 }
                                 if failed.is_empty() {
                                     Ok(t)
                                 } else {
-                                    Err(format!("{t}. Tókst ekki í: {}. Eldri útgáfan var því ekki fjarlægð.", failed.join("; ")))
+                                    Err(crate::tf!("{t}. Tókst ekki í: {}. Eldri útgáfan var því ekki fjarlægð.", "{t}. Failed in: {}. So the older version wasn't removed.", failed.join("; ")))
                                 }
                             }
                             Err(e) => Err(e.clone()),
@@ -575,7 +585,7 @@ impl App {
                 };
                 match text {
                     Ok(t) => self.toast(format!("„{name}“: {t}"), ToastKind::Ok),
-                    Err(e) => self.toast(format!("„{name}“ fór ekki upp: {e}"), ToastKind::Error),
+                    Err(e) => self.toast(crate::tf!("„{name}“ fór ekki upp: {e}", "“{name}” wasn't uploaded: {e}"), ToastKind::Error),
                 }
                 if self.lib.uploads.iter().all(|j| j.done.is_some()) {
                     self.load_library(ctx, View::Content);
@@ -584,13 +594,13 @@ impl App {
             LibMsg::Deleted { name, result, restore, refs, record } => match result {
                 Ok(()) => {
                     if record && !restore.is_empty() {
-                        self.record(format!("Eytt: {name}"), vec![undo::Op::Upload { files: restore }], Some(vec![undo::Op::DeleteFiles { refs }]));
+                        self.record(crate::tf!("Eytt: {name}", "Deleted: {name}"), vec![undo::Op::Upload { files: restore }], Some(vec![undo::Op::DeleteFiles { refs }]));
                     }
-                    self.toast(format!("„{name}“ var eytt úr efnissafninu (Ctrl+Z setur það aftur inn)"), ToastKind::Info);
+                    self.toast(crate::tf!("„{name}“ var eytt úr efnissafninu (Ctrl+Z setur það aftur inn)", "“{name}” was deleted from the content library (Ctrl+Z puts it back)"), ToastKind::Info);
                     self.load_library(ctx, View::Content);
                 }
                 Err(e) => {
-                    self.toast(format!("Gat ekki eytt öllu ({name}): {e}"), ToastKind::Error);
+                    self.toast(crate::tf!("Gat ekki eytt öllu ({name}): {e}", "Couldn't delete everything ({name}): {e}"), ToastKind::Error);
                     self.load_library(ctx, View::Content);
                 }
             },
@@ -612,7 +622,7 @@ impl App {
                     let _ = pid;
                     match result {
                         Ok(d) => self.play_in_viewer(ctx, &name, &d),
-                        Err(e) => self.toast(format!("Gat ekki opnað „{name}“: {e}"), ToastKind::Error),
+                        Err(e) => self.toast(crate::tf!("Gat ekki opnað „{name}“: {e}", "Couldn't open “{name}”: {e}"), ToastKind::Error),
                     }
                 }
             }
@@ -625,9 +635,9 @@ impl App {
                     Ok(docs) => {
                         if let Some((entity, before, after)) = docs {
                             let op = |d: library::Docs| undo::Op::Republish { id: id.clone(), entity: entity.clone(), project: d.project, autoplay: d.autoplay, files: d.files };
-                            self.record(format!("Kynningin „{name}“ birt"), vec![op(before)], Some(vec![op(after)]));
+                            self.record(crate::tf!("Kynningin „{name}“ birt", "Presentation “{name}” published"), vec![op(before)], Some(vec![op(after)]));
                         }
-                        self.toast(format!("„{name}“ var birt aftur með nýja efninu. Skjáirnir sækja það við næstu tengingu."), ToastKind::Ok);
+                        self.toast(crate::tf!("„{name}“ var birt aftur með nýja efninu. Skjáirnir sækja það við næstu tengingu.", "“{name}” was published again with the new content. The screens get it when they next connect."), ToastKind::Ok);
                         if self.lib.open.as_ref().is_some_and(|o| o.id == id) {
                             self.open_presentation(ctx, id, name);
                         }
@@ -636,13 +646,22 @@ impl App {
                         if let Some(o) = self.lib.open.as_mut() {
                             o.error = Some(e.clone());
                         }
-                        self.toast(format!("Kynningin var ekki vistuð: {e}"), ToastKind::Error);
+                        self.toast(crate::tf!("Kynningin var ekki vistuð: {e}", "The presentation wasn't saved: {e}"), ToastKind::Error);
                     }
                 }
+            }
+            LibMsg::Usage(r) => {
+                self.lib.loading_usage = false;
+                // (on an error the marks are left out; deleting then asks BSN.cloud as before)
+                self.lib.usage = Some(r.unwrap_or_default());
             }
             LibMsg::Changed { ok, fail, result, groups, presentations } => match result {
                 Ok(()) => {
                     self.toast(ok, ToastKind::Ok);
+                    // names and uses may have changed: read the content and its uses again
+                    self.lib.usage = None;
+                    self.lib.loading_content = false;
+                    self.load_library(ctx, View::Content);
                     if groups {
                         self.lib.groups = None;
                     }
@@ -657,7 +676,7 @@ impl App {
                 Ok(()) => {
                     if let Some(from) = from.filter(|f| !f.is_empty()) {
                         self.record(
-                            format!("„{name}“ færður í „{group_name}“"),
+                            crate::tf!("„{name}“ færður í „{group_name}“", "“{name}” moved to “{group_name}”"),
                             vec![undo::Op::Move { serial: serial.clone(), group_id: from }],
                             Some(vec![undo::Op::Move { serial: serial.clone(), group_id: group_id.clone() }]),
                         );
@@ -666,18 +685,18 @@ impl App {
                         p.group_id = group_id.clone();
                         p.group_name = group_name.clone();
                     }
-                    self.toast(format!("„{name}“ er kominn í hópinn „{group_name}“ og spilar dagskrá hans við næstu tengingu."), ToastKind::Ok);
+                    self.toast(crate::tf!("„{name}“ er kominn í hópinn „{group_name}“ og spilar dagskrá hans við næstu tengingu.", "“{name}” is in the group “{group_name}” and plays its schedule when it next connects."), ToastKind::Ok);
                     // The groups' screen counts and the account's device list changed.
                     self.load_library(ctx, View::Schedule);
                     self.load_cloud_devices(ctx);
                 }
-                Err(e) => self.toast(format!("Gat ekki fært „{name}“ í hópinn „{group_name}“: {e}"), ToastKind::Error),
+                Err(e) => self.toast(crate::tf!("Gat ekki fært „{name}“ í hópinn „{group_name}“: {e}", "Couldn't move “{name}” to the group “{group_name}”: {e}"), ToastKind::Error),
             },
             LibMsg::ScheduleSaved(r, before) => {
                 if let (Ok(g), Some((gid, old, gname))) = (&r, before) {
                     let after = g.schedule();
                     if old != after {
-                        self.record(format!("Dagskrá „{gname}“ vistuð"), vec![undo::Op::Schedule { group_id: gid.clone(), schedule: old }], Some(vec![undo::Op::Schedule { group_id: gid, schedule: after }]));
+                        self.record(crate::tf!("Dagskrá „{gname}“ vistuð", "Schedule of “{gname}” saved"), vec![undo::Op::Schedule { group_id: gid.clone(), schedule: old }], Some(vec![undo::Op::Schedule { group_id: gid, schedule: after }]));
                     }
                 }
                 let lib = &mut self.lib;
@@ -696,9 +715,9 @@ impl App {
                                 *slot = g;
                             }
                         }
-                        self.toast(format!("Tímaáætlun hópsins „{name}“ var vistuð. Skjáirnir sækja hana við næstu tengingu."), ToastKind::Ok);
+                        self.toast(crate::tf!("Tímaáætlun hópsins „{name}“ var vistuð. Skjáirnir sækja hana við næstu tengingu.", "The schedule of the group “{name}” was saved. The screens get it when they next connect."), ToastKind::Ok);
                     }
-                    Err(e) => self.toast(format!("Tímaáætlunin var ekki vistuð: {e}"), ToastKind::Error),
+                    Err(e) => self.toast(crate::tf!("Tímaáætlunin var ekki vistuð: {e}", "The schedule wasn't saved: {e}"), ToastKind::Error),
                 }
             }
         }
@@ -739,9 +758,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     let editing = self.lib.open.as_ref().map(|o| o.name.clone());
                     for (v, label, tip) in [
-                        (View::Screens, "▶  Skjáir og kynningar", "Skjáirnir og kynningarnar sem þeir spila (Ctrl+1)"),
-                        (View::Content, "🗀  Efni", "Efnissafnið í BrightSign aðganginum (Ctrl+2)"),
-                        (View::Schedule, "📅  Tímaáætlun", "Hvað hver skjáahópur spilar og hvenær (Ctrl+3)"),
+                        (View::Screens, crate::i18n::t("▶  Skjáir og kynningar", "▶  Screens and presentations"), crate::i18n::t("Skjáirnir og kynningarnar sem þeir spila (Ctrl+1)", "The screens and the presentations they play (Ctrl+1)")),
+                        (View::Content, "🗀  Efni", crate::i18n::t("Efnissafnið í BrightSign aðganginum (Ctrl+2)", "The content library in the BrightSign account (Ctrl+2)")),
+                        (View::Schedule, crate::i18n::t("📅  Tímaáætlun", "📅  Schedule"), crate::i18n::t("Hvað hver skjáahópur spilar og hvenær (Ctrl+3)", "What each screen group plays and when (Ctrl+3)")),
                     ] {
                         let label = match (&editing, v) {
                             (Some(n), View::Screens) => format!("✂  {n}"),
@@ -769,18 +788,18 @@ impl App {
         if !self.signed_in() {
             card().inner_margin(egui::Margin::same(24)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Kynningar").size(22.0).strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("Kynningar", "Presentations")).size(22.0).strong().color(c_text()));
                 ui.add_space(6.0);
-                ui.label(RichText::new("Kynningarnar eru geymdar í BrightSign aðganginum þínum (BSN.cloud). Skráðu þig inn til að sjá þær hér og draga þær yfir skjáina.").color(c_muted()));
+                ui.label(RichText::new(crate::i18n::t("Kynningarnar eru geymdar í BrightSign aðganginum þínum (BSN.cloud). Skráðu þig inn til að sjá þær hér og draga þær yfir skjáina.", "The presentations are kept in your BrightSign account (BSN.cloud). Sign in to see them here and drag them onto the screens.")).color(c_muted()));
                 ui.add_space(14.0);
-                if ui.add_sized([200.0, 40.0], primary_btn("👤  Skrá inn")).clicked() {
+                if ui.add_sized([200.0, 40.0], primary_btn(crate::i18n::t("👤  Skrá inn", "👤  Sign in"))).clicked() {
                     self.show_account = true;
                 }
             });
             return;
         }
         if !self.account.loaded_devices && self.account.network.is_none() {
-            ui.label(RichText::new("Sæki upplýsingar úr aðganginum…").color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Sæki upplýsingar úr aðganginum…", "Loading from the account…")).color(c_muted()));
             return;
         }
         // Fetch the presentations and screen groups the first time (not again after an error).
@@ -790,7 +809,7 @@ impl App {
         if let Some(e) = self.lib.error.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(e).color(c_red()));
-                if ui.add(secondary_btn("Reyna aftur")).clicked() {
+                if ui.add(secondary_btn(crate::i18n::t("Reyna aftur", "Try again"))).clicked() {
                     self.lib.error = None;
                 }
             });
@@ -814,7 +833,7 @@ impl App {
     /// The line between the screen groups and the presentations: drag it up or down.
     fn groups_split(&mut self, ui: &mut egui::Ui, total: f32) {
         let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::drag());
-        let resp = resp.on_hover_text("Dragðu til að færa skilin milli skjáhópa og kynninga");
+        let resp = resp.on_hover_text(crate::i18n::t("Dragðu til að færa skilin milli skjáhópa og kynninga", "Drag to move the line between screen groups and presentations"));
         let hot = resp.hovered() || resp.dragged();
         if hot {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -850,7 +869,7 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Skjáahópar").size(15.0).color(Color32::WHITE));
+                    ui.label(RichText::new(crate::i18n::t("Skjáahópar", "Screen groups")).size(15.0).color(Color32::WHITE));
                     ui.spinner();
                 });
             });
@@ -892,19 +911,20 @@ impl App {
         let mut pick_screen: Option<usize> = None;
         let mut new_group = false;
         let mut ask_delete: Option<usize> = None;
+        let mut ask_rename: Option<usize> = None;
         card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Skjáahópar").size(15.0).color(Color32::WHITE));
+                ui.label(RichText::new(crate::i18n::t("Skjáahópar", "Screen groups")).size(15.0).color(Color32::WHITE));
                 ui.label(RichText::new(format!("{}", groups.len())).small().color(c_muted()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(secondary_btn("+  Nýr hópur")).on_hover_text("Búa til nýjan skjáhóp").clicked() {
+                    if ui.add(secondary_btn(crate::i18n::t("+  Nýr hópur", "+  New group"))).on_hover_text(crate::i18n::t("Búa til nýjan skjáhóp", "Make a new screen group")).clicked() {
                         new_group = true;
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.lib.group_filter).hint_text("🔍 Leita að hópi").desired_width(170.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.lib.group_filter).hint_text(crate::i18n::t("🔍 Leita að hópi", "🔍 Search groups")).desired_width(170.0));
                 });
             });
-            ui.label(RichText::new("Hver skjár er takki á flís síns hóps: dragðu hann á annan hóp til að færa hann þangað. Dragðu kynningu á hóp til að spila hana á öllum skjám hópsins. Tvísmelltu á heiti hóps til að sjá tímaáætlun hans, hægrismelltu til að eyða honum.").small().color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Hver skjár er takki á flís síns hóps: dragðu hann á annan hóp til að færa hann þangað. Dragðu kynningu á hóp til að spila hana á öllum skjám hópsins. Tvísmelltu á heiti hóps til að sjá tímaáætlun hans, hægrismelltu til að eyða honum.", "Each screen is a button on its group's tile: drag it onto another group to move it there. Drag a presentation onto a group to play it on all the group's screens. Double-click a group's name to see its schedule, right-click to delete it.")).small().color(c_muted()));
             ui.add_space(4.0);
             let f = self.lib.group_filter.to_lowercase();
             let released = ctx.input(|i| i.pointer.any_released());
@@ -938,33 +958,37 @@ impl App {
                                             ui.add(egui::Label::new(RichText::new(&g.name).size(14.5).color(Color32::WHITE)).truncate());
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 let count = if g.devices > 0 { g.devices as usize } else { screens.len() };
-                                                ui.label(RichText::new(format!("{count} skjáir")).small().color(c_muted()));
+                                                ui.label(RichText::new(crate::tf!("{count} skjáir", "{count} screens")).small().color(c_muted()));
                                             });
                                         })
                                         .response;
-                                    let head = ui.interact(head.rect, ui.id().with(("group-head", gi)), egui::Sense::click()).on_hover_text("Tvísmelltu til að sjá tímaáætlun hópsins");
+                                    let head = ui.interact(head.rect, ui.id().with(("group-head", gi)), egui::Sense::click()).on_hover_text(crate::i18n::t("Tvísmelltu til að sjá tímaáætlun hópsins", "Double-click to see the group's schedule"));
                                     if head.double_clicked() {
                                         open = Some(gi);
                                     }
                                     head.context_menu(|ui| {
-                                        if ui.button("Sjá tímaáætlun hópsins").clicked() {
+                                        if ui.button(crate::i18n::t("Sjá tímaáætlun hópsins", "See the group's schedule")).clicked() {
                                             open = Some(gi);
                                             ui.close_menu();
                                         }
-                                        if ui.button(RichText::new("Eyða hópnum…").color(c_red())).clicked() {
+                                        if ui.button(crate::i18n::t("✏  Endurnefna…", "✏  Rename…")).clicked() {
+                                            ask_rename = Some(gi);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button(RichText::new(crate::i18n::t("Eyða hópnum…", "Delete group…")).color(c_red())).clicked() {
                                             ask_delete = Some(gi);
                                             ui.close_menu();
                                         }
                                     });
                                     match &now {
                                         Some(n) => ui.add(egui::Label::new(RichText::new(format!("▶ {n}")).size(12.0).color(c_green())).truncate()),
-                                        None => ui.label(RichText::new("Ekkert á dagskrá núna").size(12.0).color(c_muted())),
+                                        None => ui.label(RichText::new(crate::i18n::t("Ekkert á dagskrá núna", "Nothing scheduled now")).size(12.0).color(c_muted())),
                                     };
                                     ui.add_space(4.0);
                                     // the screens, each its own button
                                     let missing = (g.devices as usize).saturating_sub(screens.len());
                                     if screens.is_empty() && missing == 0 {
-                                        ui.label(RichText::new("Engir skjáir – dragðu skjá hingað").small().color(c_muted()));
+                                        ui.label(RichText::new(crate::i18n::t("Engir skjáir – dragðu skjá hingað", "No screens – drag a screen here")).small().color(c_muted()));
                                     }
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
@@ -984,7 +1008,7 @@ impl App {
                                             p.circle_filled(egui::pos2(r.left() + 10.0, r.center().y), 3.5, *dot);
                                             let text_r = egui::Rect::from_min_max(egui::pos2(r.left() + 18.0, r.top()), r.max);
                                             p.with_clip_rect(text_r).galley(egui::pos2(text_r.left(), r.center().y - g.size().y / 2.0), g, if lifted { c_muted() } else { c_text() });
-                                            let resp = resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(format!("{name}\nDragðu á annan hóp til að færa skjáinn þangað, smelltu til að velja hann."));
+                                            let resp = resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(crate::tf!("{name}\nDragðu á annan hóp til að færa skjáinn þangað, smelltu til að velja hann.", "{name}\nDrag onto another group to move the screen there, click to choose it."));
                                             if resp.drag_started() {
                                                 egui::DragAndDrop::set_payload(ui.ctx(), ScreenDrag(*pi));
                                             }
@@ -994,8 +1018,8 @@ impl App {
                                         }
                                     });
                                     if missing > 0 {
-                                        ui.label(RichText::new(format!("+ {missing} skjáir sem eru ekki á skjálistanum þínum")).small().color(c_muted()))
-                                            .on_hover_text("Bættu þeim við úr BrightSign aðganginum (Aðgangur › Aðgangurinn minn) til að sjá þá hér.");
+                                        ui.label(RichText::new(crate::tf!("+ {missing} skjáir sem eru ekki á skjálistanum þínum", "+ {missing} screens that aren't on your screen list")).small().color(c_muted()))
+                                            .on_hover_text(crate::i18n::t("Bættu þeim við úr BrightSign aðganginum (Aðgangur › Aðgangurinn minn) til að sjá þá hér.", "Add them from the BrightSign account (Account › My account) to see them here."));
                                     }
                                 });
                         });
@@ -1007,7 +1031,7 @@ impl App {
                             let p = ui.painter();
                             p.rect_filled(r, CornerRadius::same(4), c_accent_soft().gamma_multiply(0.5));
                             p.rect_stroke(r, CornerRadius::same(4), Stroke::new(2.0_f32, c_accent()), egui::StrokeKind::Inside);
-                            let hint = if pres_drag.is_some() { "Slepptu: spila á öllum skjám hópsins" } else { "Slepptu: færa skjáinn í þennan hóp" };
+                            let hint = if pres_drag.is_some() { crate::i18n::t("Slepptu: spila á öllum skjám hópsins", "Drop: play on all the group's screens") } else { crate::i18n::t("Slepptu: færa skjáinn í þennan hóp", "Drop: move the screen into this group") };
                             p.text(r.center_bottom() - Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(11.5), Color32::WHITE);
                             if released {
                                 if let Some(pr) = egui::DragAndDrop::take_payload::<Presentation>(ctx) {
@@ -1020,12 +1044,15 @@ impl App {
                     }
                 });
                 if groups.is_empty() {
-                    ui.label(RichText::new("Engir skjáahópar eru í þessu neti.").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Engir skjáahópar eru í þessu neti.", "There are no screen groups in this network.")).color(c_muted()));
                 }
             });
         });
         if new_group {
             self.ask_new_group();
+        }
+        if let Some(gi) = ask_rename {
+            self.ask_rename_group(&groups[gi]);
         }
         if let Some(gi) = ask_delete {
             let screens = members.get(gi).map(|m| m.len()).unwrap_or(0).max(groups[gi].devices as usize);
@@ -1040,13 +1067,13 @@ impl App {
         if let Some((pr, gi)) = play {
             match self.lib.presentations.as_ref().and_then(|l| l.iter().position(|x| x.id == pr.id)) {
                 Some(k) => self.lib.confirm = Some(Confirm::PlayAlways { presentation: k, group: gi, screen: None }),
-                None => self.toast(format!("Fann ekki kynninguna „{}“.", pr.name), ToastKind::Error),
+                None => self.toast(crate::tf!("Fann ekki kynninguna „{}“.", "Couldn't find the presentation “{}”.", pr.name), ToastKind::Error),
             }
         }
         if let Some((pi, gi)) = move_to {
             let already = self.players.get(pi).is_some_and(|p| self.in_group(p, &groups[gi], gi == 0));
             if already {
-                self.toast(format!("„{}“ er þegar í hópnum „{}“.", self.players[pi].title(), groups[gi].name), ToastKind::Info);
+                self.toast(crate::tf!("„{}“ er þegar í hópnum „{}“.", "“{}” is already in the group “{}”.", self.players[pi].title(), groups[gi].name), ToastKind::Info);
             } else {
                 self.lib.confirm = Some(Confirm::MoveScreen { player: pi, group: gi });
             }
@@ -1068,11 +1095,11 @@ impl App {
         if self.lib.sample || p.demo {
             p.group_id = g.id.clone();
             p.group_name = g.name.clone();
-            self.toast(format!("„{name}“ er kominn í hópinn „{}“ (sýnidæmi).", g.name), ToastKind::Ok);
+            self.toast(crate::tf!("„{name}“ er kominn í hópinn „{}“ (sýnidæmi).", "“{name}” is in the group “{}” (sample).", g.name), ToastKind::Ok);
             return;
         }
         if p.serial.is_empty() {
-            self.toast(format!("„{name}“ er ekki í BrightSign aðganginum, svo ekki er hægt að setja hann í skjáahóp."), ToastKind::Error);
+            self.toast(crate::tf!("„{name}“ er ekki í BrightSign aðganginum, svo ekki er hægt að setja hann í skjáahóp.", "“{name}” isn't in the BrightSign account, so it can't be put in a screen group."), ToastKind::Error);
             return;
         }
         let (bsn_id, serial) = (p.bsn_id.clone(), p.serial.clone());
@@ -1080,7 +1107,7 @@ impl App {
         let from = (!self.replaying).then(|| p.group_id.clone());
         let (gid, gname) = (g.id.clone(), g.name.clone());
         let (serial2, gid2, gname2, name2) = (serial.clone(), gid.clone(), gname.clone(), name.clone());
-        self.toast(format!("Færi „{name}“ í hópinn „{gname}“…"), ToastKind::Info);
+        self.toast(crate::tf!("Færi „{name}“ í hópinn „{gname}“…", "Moving “{name}” to the group “{gname}”…"), ToastKind::Info);
         self.lib_spawn(
             ctx,
             move |t| {
@@ -1130,11 +1157,11 @@ impl App {
                 let sched = g.schedule();
                 match plan_ui::playing_now(&sched).and_then(|k| sched[k].get("presentationName").and_then(|x| x.as_str()).map(String::from)) {
                     Some(n) => n,
-                    None => "Ekkert á dagskrá núna".into(),
+                    None => crate::i18n::t("Ekkert á dagskrá núna", "Nothing scheduled now").into(),
                 }
             }
-            None if self.lib.loading_groups => "Sæki dagskrá…".into(),
-            None => "Óþekkt".into(),
+            None if self.lib.loading_groups => crate::i18n::t("Sæki dagskrá…", "Loading the schedule…").into(),
+            None => crate::i18n::t("Óþekkt", "Unknown").into(),
         };
         (Some(name), playing)
     }
@@ -1150,13 +1177,13 @@ impl App {
         }
         if gid.is_empty() && gname.is_empty() {
             self.toast(
-                format!("„{screen}“ er ekki tengdur skjáahópi í BrightSign aðganginum, svo ekki er hægt að senda kynningu á hann. Bættu honum við úr aðganginum fyrst."),
+                crate::tf!("„{screen}“ er ekki tengdur skjáahópi í BrightSign aðganginum, svo ekki er hægt að senda kynningu á hann. Bættu honum við úr aðganginum fyrst.", "“{screen}” isn't in a screen group in the BrightSign account, so a presentation can't be sent to it. Add it from the account first."),
                 ToastKind::Error,
             );
             return;
         }
         let Some(groups) = self.lib.groups.clone() else {
-            self.toast("Sæki skjáahópana… reyndu aftur eftir augnablik.", ToastKind::Info);
+            self.toast(crate::i18n::t("Sæki skjáahópana… reyndu aftur eftir augnablik.", "Loading the screen groups… try again in a moment."), ToastKind::Info);
             self.load_library(ctx, View::Schedule);
             return;
         };
@@ -1164,8 +1191,8 @@ impl App {
         let k = self.lib.presentations.as_ref().and_then(|l| l.iter().position(|x| x.id == p.id));
         match (g, k) {
             (Some(g), Some(k)) => self.lib.confirm = Some(Confirm::PlayAlways { presentation: k, group: g, screen: Some(screen) }),
-            (None, _) => self.toast(format!("Fann ekki skjáahópinn „{gname}“ sem „{screen}“ er í."), ToastKind::Error),
-            (_, None) => self.toast(format!("Fann ekki kynninguna „{}“.", p.name), ToastKind::Error),
+            (None, _) => self.toast(crate::tf!("Fann ekki skjáahópinn „{gname}“ sem „{screen}“ er í.", "Couldn't find the screen group “{gname}” that “{screen}” is in."), ToastKind::Error),
+            (_, None) => self.toast(crate::tf!("Fann ekki kynninguna „{}“.", "Couldn't find the presentation “{}”.", p.name), ToastKind::Error),
         }
     }
 
@@ -1177,9 +1204,9 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(what).size(22.0).strong().color(c_text()));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Þetta er geymt í BrightSign aðganginum þínum (BSN.cloud). Skráðu þig inn til að halda áfram.").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Þetta er geymt í BrightSign aðganginum þínum (BSN.cloud). Skráðu þig inn til að halda áfram.", "This is kept in your BrightSign account (BSN.cloud). Sign in to go on.")).color(c_muted()));
                     ui.add_space(16.0);
-                    if ui.add_sized([200.0, 42.0], primary_btn("👤  Skrá inn")).clicked() {
+                    if ui.add_sized([200.0, 42.0], primary_btn(crate::i18n::t("👤  Skrá inn", "👤  Sign in"))).clicked() {
                         self.show_account = true;
                     }
                 });
@@ -1188,7 +1215,7 @@ impl App {
     }
 
     pub(super) fn library_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let titles = [(View::Content, "Efnissafn"), (View::Presentations, "Kynningar"), (View::Schedule, "Tímaáætlun")];
+        let titles = [(View::Content, crate::i18n::t("Efnissafn", "Content library")), (View::Presentations, crate::i18n::t("Kynningar", "Presentations")), (View::Schedule, crate::i18n::t("Tímaáætlun", "Schedule"))];
         let title = titles.iter().find(|(v, _)| *v == self.view).map(|(_, t)| *t).unwrap_or("");
         if self.lib.sample {
             match self.view {
@@ -1204,7 +1231,7 @@ impl App {
             return;
         }
         if !self.account.loaded_devices && self.account.network.is_none() {
-            ui.label(RichText::new("Sæki upplýsingar úr aðganginum…").color(c_muted()));
+            ui.label(RichText::new(crate::i18n::t("Sæki upplýsingar úr aðganginum…", "Loading from the account…")).color(c_muted()));
             return;
         }
         if let Some(e) = self.lib.error.clone() {
@@ -1244,23 +1271,23 @@ impl App {
         let mut reload = false;
         Self::header(
             ui,
-            "Efnissafn",
-            &format!("{count} skrár í BSN.cloud. Dragðu skrár inn í gluggann eða veldu „Hlaða upp“."),
+            crate::i18n::t("Efnissafn", "Content library"),
+            &crate::tf!("{count} skrár í BSN.cloud. Dragðu skrár inn í gluggann eða veldu „Hlaða upp“.", "{count} files in BSN.cloud. Drag files into the window or choose “Upload”."),
             self.lib.loading_content,
             |ui| {
-                if ui.add(primary_btn("⬆  Hlaða upp skrám").min_size(Vec2::new(0.0, 38.0))).clicked() {
+                if ui.add(primary_btn(crate::i18n::t("⬆  Hlaða upp skrám", "⬆  Upload files")).min_size(Vec2::new(0.0, 38.0))).clicked() {
                     pick = true;
                 }
-                if ui.add(secondary_btn("⟳  Uppfæra")).clicked() {
+                if ui.add(secondary_btn(crate::i18n::t("⟳  Uppfæra", "⟳  Refresh"))).clicked() {
                     reload = true;
                 }
             },
         );
         if pick {
             if let Some(files) = rfd::FileDialog::new()
-                .set_title("Veldu skrár til að hlaða upp")
-                .add_filter("Myndir, myndbönd og hljóð", &["jpg", "jpeg", "png", "bmp", "gif", "mp4", "mov", "ts", "mpg", "mkv", "m4v", "webm", "mp3", "wav", "aac", "m4a"])
-                .add_filter("Allar skrár", &["*"])
+                .set_title(crate::i18n::t("Veldu skrár til að hlaða upp", "Choose files to upload"))
+                .add_filter(crate::i18n::t("Myndir, myndbönd og hljóð", "Pictures, videos and sound"), &["jpg", "jpeg", "png", "bmp", "gif", "mp4", "mov", "ts", "mpg", "mkv", "m4v", "webm", "mp3", "wav", "aac", "m4a"])
+                .add_filter(crate::i18n::t("Allar skrár", "All files"), &["*"])
                 .pick_files()
             {
                 self.upload_files(ctx, files);
@@ -1275,10 +1302,10 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Upphleðslur").strong().color(c_text()));
+                    ui.label(RichText::new(crate::i18n::t("Upphleðslur", "Uploads")).strong().color(c_text()));
                     if self.lib.uploads.iter().all(|j| j.done.is_some()) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(secondary_btn("Hreinsa")).clicked() {
+                            if ui.add(secondary_btn(crate::i18n::t("Hreinsa", "Clear"))).clicked() {
                                 clear = true;
                             }
                         });
@@ -1309,7 +1336,7 @@ impl App {
 
         let Some(items) = self.lib.content.clone() else {
             if self.lib.loading_content {
-                ui.label(RichText::new("Sæki efnissafnið…").color(c_muted()));
+                ui.label(RichText::new(crate::i18n::t("Sæki efnissafnið…", "Loading the content library…")).color(c_muted()));
             }
             return;
         };
@@ -1373,7 +1400,7 @@ impl App {
             return;
         }
         self.lib.playing = Some((id.clone(), name));
-        self.toast("Les kynninguna…", ToastKind::Info);
+        self.toast(crate::i18n::t("Les kynninguna…", "Reading the presentation…"), ToastKind::Info);
         {
             let id2 = id.clone();
             self.lib_spawn(
@@ -1407,7 +1434,7 @@ impl App {
             })
             .collect();
         if items.is_empty() {
-            self.toast(format!("Engin myndaröð fannst í „{name}“."), ToastKind::Error);
+            self.toast(crate::tf!("Engin myndaröð fannst í „{name}“.", "No picture sequence was found in “{name}”."), ToastKind::Error);
             return;
         }
         self.open_viewer(ctx, name.to_string(), items);
@@ -1429,19 +1456,19 @@ impl App {
             modal(ctx, "pick-file", |ui| {
                 ui.set_width(900.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Skipta út „{}“", old.name)).size(19.0).strong().color(c_text()));
+                    ui.label(RichText::new(crate::tf!("Skipta út „{}“", "Replace “{}”", old.name)).size(19.0).strong().color(c_text()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(secondary_btn("Loka")).clicked() {
+                        if ui.add(secondary_btn(crate::i18n::t("Loka", "Close"))).clicked() {
                             close = true;
                         }
                     });
                 });
-                ui.label(RichText::new(format!("Veldu {} úr efnissafninu.", media_is(&old.media).to_lowercase())).color(c_muted()));
+                ui.label(RichText::new(crate::tf!("Veldu {} úr efnissafninu.", "Choose {} from the content library.", media_is(&old.media).to_lowercase())).color(c_muted()));
                 ui.add_space(6.0);
                 let Some(items) = &content else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Sæki efnissafnið…");
+                        ui.label(crate::i18n::t("Sæki efnissafnið…", "Loading the content library…"));
                     });
                     return;
                 };
@@ -1454,7 +1481,7 @@ impl App {
                 let sel = o.picker.selected_item(items).filter(|c| !c.is_folder).cloned();
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Skráarheiti:").color(c_muted()));
+                    ui.label(RichText::new(crate::i18n::t("Skráarheiti:", "File name:")).color(c_muted()));
                     egui::Frame::new()
                         .fill(c_choice())
                         .stroke(Stroke::new(1.0_f32, c_border()))
@@ -1465,11 +1492,11 @@ impl App {
                             ui.label(RichText::new(sel.as_ref().map(|c| c.name.as_str()).unwrap_or("")).color(c_text()));
                         });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_sized([110.0, 34.0], secondary_btn("Hætta við")).clicked() {
+                        if ui.add_sized([110.0, 34.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                             close = true;
                         }
                         ui.add_enabled_ui(sel.is_some(), |ui| {
-                            if ui.add_sized([110.0, 34.0], primary_btn("Velja")).clicked() {
+                            if ui.add_sized([110.0, 34.0], primary_btn(crate::i18n::t("Velja", "Choose"))).clicked() {
                                 chosen = sel.clone();
                             }
                         });
@@ -1480,7 +1507,7 @@ impl App {
                 if c.media == old.media || old.media.is_empty() {
                     o.tl.replace(k, c);
                 } else {
-                    o.error = Some(format!("„{}“ er {} en „{}“ er {}; veldu skrá af sömu tegund.", c.name, media_is(&c.media), old.name, media_is(&old.media)));
+                    o.error = Some(crate::tf!("„{}“ er {} en „{}“ er {}; veldu skrá af sömu tegund.", "“{}” is {} but “{}” is {}; choose a file of the same kind.", c.name, media_is(&c.media), old.name, media_is(&old.media)));
                 }
                 close = true;
             }
@@ -1494,24 +1521,24 @@ impl App {
         }
         if o.confirm {
             let mut decided = None;
-            let groups = if d.groups.is_empty() { String::new() } else { format!(" Skjáir í hópunum {} fá nýja efnið við næstu tengingu.", d.groups.join(", ")) };
+            let groups = if d.groups.is_empty() { String::new() } else { crate::tf!(" Skjáir í hópunum {} fá nýja efnið við næstu tengingu.", " Screens in the groups {} get the new content when they next connect.", d.groups.join(", ")) };
             let changes = o.tl.changes();
-            let add_note = " Breytingar á röð og nýjum atriðum fara í spilunarskrá skjáanna; ef kynningin er síðar opnuð og vistuð í BA connected gildir útgáfan þar.".to_string();
+            let add_note = crate::i18n::t(" Breytingar á röð og nýjum atriðum fara í spilunarskrá skjáanna; ef kynningin er síðar opnuð og vistuð í BA connected gildir útgáfan þar.", " Changes to the order and new items go into the screens' playlist; if the presentation is later opened and saved in BA connected, the version there counts.").to_string();
             modal(ctx, "publish-pres", |ui| {
                 ui.set_width(480.0);
-                ui.label(RichText::new("Vista og birta?").size(20.0).strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("Vista og birta?", "Save and publish?")).size(20.0).strong().color(c_text()));
                 ui.add_space(6.0);
                 for ch in &changes {
                     ui.label(RichText::new(ch).color(c_text()));
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("Kynningin „{}“ verður birt aftur á BSN.cloud.{groups}{add_note}", o.name)).color(c_muted()));
+                ui.label(RichText::new(crate::tf!("Kynningin „{}“ verður birt aftur á BSN.cloud.{groups}{add_note}", "The presentation “{}” will be published again on BSN.cloud.{groups}{add_note}", o.name)).color(c_muted()));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui.add_sized([170.0, 38.0], primary_btn("Já, vista og birta")).clicked() {
+                    if ui.add_sized([170.0, 38.0], primary_btn(crate::i18n::t("Já, vista og birta", "Yes, save and publish"))).clicked() {
                         decided = Some(true);
                     }
-                    if ui.add_sized([110.0, 38.0], secondary_btn("Hætta við")).clicked() {
+                    if ui.add_sized([110.0, 38.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                         decided = Some(false);
                     }
                 });
@@ -1554,24 +1581,24 @@ impl App {
                 let (start, duration) = if d.all_day {
                     (0, 1440)
                 } else {
-                    let s = parse_hm(&d.start).ok_or("Upphafstími á að vera á forminu HH:MM, t.d. 08:00.")?;
-                    let e = parse_hm(&d.end).ok_or("Lokatími á að vera á forminu HH:MM, t.d. 18:00.")?;
+                    let s = parse_hm(&d.start).ok_or(crate::i18n::t("Upphafstími á að vera á forminu HH:MM, t.d. 08:00.", "The start time should look like HH:MM, e.g. 08:00."))?;
+                    let e = parse_hm(&d.end).ok_or(crate::i18n::t("Lokatími á að vera á forminu HH:MM, t.d. 18:00.", "The end time should look like HH:MM, e.g. 18:00."))?;
                     if e <= s {
-                        return Err("Lokatími þarf að vera á eftir upphafstíma.".into());
+                        return Err(crate::i18n::t("Lokatími þarf að vera á eftir upphafstíma.", "The end time must be after the start time.").into());
                     }
                     (s, e - s)
                 };
-                let sd = NaiveDate::parse_from_str(d.start_date.trim(), "%Y-%m-%d").map_err(|_| "Dagsetning á að vera á forminu ÁÁÁÁ-MM-DD.")?;
+                let sd = NaiveDate::parse_from_str(d.start_date.trim(), "%Y-%m-%d").map_err(|_| crate::i18n::t("Dagsetning á að vera á forminu ÁÁÁÁ-MM-DD.", "The date should look like YYYY-MM-DD."))?;
                 if d.when == When::Once {
                     (false, 1u8 << sd.weekday().num_days_from_sunday(), start, duration, sd, None)
                 } else {
                     if d.days == 0 {
-                        return Err("Veldu að minnsta kosti einn dag.".into());
+                        return Err(crate::i18n::t("Veldu að minnsta kosti einn dag.", "Choose at least one day.").into());
                     }
                     let ed = if d.ends {
-                        let ed = NaiveDate::parse_from_str(d.end_date.trim(), "%Y-%m-%d").map_err(|_| "Lokadagur á að vera á forminu ÁÁÁÁ-MM-DD.")?;
+                        let ed = NaiveDate::parse_from_str(d.end_date.trim(), "%Y-%m-%d").map_err(|_| crate::i18n::t("Lokadagur á að vera á forminu ÁÁÁÁ-MM-DD.", "The end date should look like YYYY-MM-DD."))?;
                         if ed < sd {
-                            return Err("Lokadagur þarf að vera á eftir upphafsdegi.".into());
+                            return Err(crate::i18n::t("Lokadagur þarf að vera á eftir upphafsdegi.", "The end date must be after the start date.").into());
                         }
                         Some(ed)
                     } else {
@@ -1612,22 +1639,22 @@ impl App {
             let mut to_schedule = false;
             modal(ctx, "play", |ui| {
                 ui.set_width(480.0);
-                ui.label(RichText::new(format!("Spila „{}“", p.name)).size(20.0).strong().color(c_text()));
+                ui.label(RichText::new(crate::tf!("Spila „{}“", "Play “{}”", p.name)).size(20.0).strong().color(c_text()));
                 ui.add_space(8.0);
-                ui.label(RichText::new("Veldu skjáahóp").strong().color(c_text()));
+                ui.label(RichText::new(crate::i18n::t("Veldu skjáahóp", "Choose a screen group")).strong().color(c_text()));
                 self.group_picker(ui, &groups, 300.0);
                 ui.add_space(14.0);
                 ui.add_enabled_ui(self.lib.play_group.is_some() && !self.lib.saving, |ui| {
-                    if ui.add_sized([440.0, 40.0], primary_btn("Spila alltaf (kemur í stað núverandi dagskrár)")).clicked() {
+                    if ui.add_sized([440.0, 40.0], primary_btn(crate::i18n::t("Spila alltaf (kemur í stað núverandi dagskrár)", "Play always (replaces the current schedule)"))).clicked() {
                         always = true;
                     }
                     ui.add_space(6.0);
-                    if ui.add_sized([440.0, 38.0], secondary_btn("Setja í tímaáætlun á ákveðnum tímum…")).clicked() {
+                    if ui.add_sized([440.0, 38.0], secondary_btn(crate::i18n::t("Setja í tímaáætlun á ákveðnum tímum…", "Schedule at certain times…"))).clicked() {
                         to_schedule = true;
                     }
                 });
                 ui.add_space(6.0);
-                if ui.add_sized([440.0, 34.0], secondary_btn("Hætta við")).clicked() {
+                if ui.add_sized([440.0, 34.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                     close = true;
                 }
             });
@@ -1656,42 +1683,42 @@ impl App {
         let Some(c) = self.lib.confirm.take() else { return };
         let (title, text, ok) = match &c {
             Confirm::DeleteContent(items, _) if items.len() == 1 => (
-                "Eyða skrá?".to_string(),
-                format!("Ertu viss? „{}“ verður eytt úr efnissafninu í BSN.cloud. Kynningar sem nota hana hætta að geta sýnt hana.", items[0].name),
-                "Já, eyða".to_string(),
+                crate::i18n::t("Eyða skrá?", "Delete file?").to_string(),
+                crate::tf!("Ertu viss? „{}“ verður eytt úr efnissafninu í BSN.cloud. Kynningar sem nota hana hætta að geta sýnt hana.", "Are you sure? “{}” will be deleted from the content library in BSN.cloud. Presentations that use it can't show it any more.", items[0].name),
+                crate::i18n::t("Já, eyða", "Yes, delete").to_string(),
             ),
             Confirm::DeleteContent(items, _) => {
                 let mut names: Vec<String> = items.iter().take(6).map(|c| format!("• {}", c.name)).collect();
                 if items.len() > 6 {
-                    names.push(format!("… og {} til viðbótar", items.len() - 6));
+                    names.push(crate::tf!("… og {} til viðbótar", "… and {} more", items.len() - 6));
                 }
                 (
-                    format!("Eyða {} skrám?", items.len()),
-                    format!("Ertu viss? Þessum {} skrám verður eytt úr efnissafninu í BSN.cloud:\n{}\nKynningar sem nota þær hætta að geta sýnt þær.", items.len(), names.join("\n")),
-                    format!("Já, eyða {}", items.len()),
+                    crate::tf!("Eyða {} skrám?", "Delete {} files?", items.len()),
+                    crate::tf!("Ertu viss? Þessum {} skrám verður eytt úr efnissafninu í BSN.cloud:\n{}\nKynningar sem nota þær hætta að geta sýnt þær.", "Are you sure? These {} files will be deleted from the content library in BSN.cloud:\n{}\nPresentations that use them can't show them any more.", items.len(), names.join("\n")),
+                    crate::tf!("Já, eyða {}", "Yes, delete {}", items.len()),
                 )
             }
             Confirm::PlayAlways { presentation, group, screen } => {
                 let p = self.lib.presentations.as_ref().and_then(|l| l.get(*presentation)).map(|p| p.name.clone()).unwrap_or_default();
                 let g = self.lib.groups.as_ref().and_then(|l| l.get(*group)).map(|g| (g.name.clone(), g.schedule().len(), g.devices)).unwrap_or_default();
                 let text = match screen {
-                    Some(s) => format!(
-                        "Skjárinn „{s}“ er í skjáahópnum „{}“ ({} skjáir). „{p}“ spilast þá allan sólarhringinn alla daga á öllum skjám hópsins. {} atriði sem nú eru á dagskrá hópsins verða fjarlægð.",
+                    Some(s) => crate::tf!(
+                        "Skjárinn „{s}“ er í skjáahópnum „{}“ ({} skjáir). „{p}“ spilast þá allan sólarhringinn alla daga á öllum skjám hópsins. {} atriði sem nú eru á dagskrá hópsins verða fjarlægð.", "The screen “{s}” is in the screen group “{}” ({} screens). “{p}” then plays around the clock every day on all the group's screens. {} items now on the group's schedule will be removed.",
                         g.0, g.2, g.1
                     ),
-                    None => format!("„{p}“ spilast allan sólarhringinn alla daga á hópnum „{}“. {} atriði sem nú eru á dagskrá hópsins verða fjarlægð.", g.0, g.1),
+                    None => crate::tf!("„{p}“ spilast allan sólarhringinn alla daga á hópnum „{}“. {} atriði sem nú eru á dagskrá hópsins verða fjarlægð.", "“{p}” plays around the clock every day on the group “{}”. {} items now on the group's schedule will be removed.", g.0, g.1),
                 };
-                ("Spila þessa kynningu?".to_string(), text, "Já, spila".to_string())
+                (crate::i18n::t("Spila þessa kynningu?", "Play this presentation?").to_string(), text, crate::i18n::t("Já, spila", "Yes, play").to_string())
             }
             Confirm::MoveScreen { player, group } => {
                 let s = self.players.get(*player).map(|p| p.title()).unwrap_or_default();
                 let from = self.players.get(*player).map(|p| p.group_name.clone()).filter(|n| !n.is_empty());
                 let g = self.lib.groups.as_ref().and_then(|l| l.get(*group)).map(|g| g.name.clone()).unwrap_or_default();
-                let from = from.map(|f| format!(" (úr hópnum „{f}“)")).unwrap_or_default();
+                let from = from.map(|f| crate::tf!(" (úr hópnum „{f}“)", " (from the group “{f}”)")).unwrap_or_default();
                 (
-                    "Færa skjáinn?".to_string(),
-                    format!("„{s}“ fer í skjáahópinn „{g}“{from} og spilar eftir það dagskrá þess hóps."),
-                    "Já, færa".to_string(),
+                    crate::i18n::t("Færa skjáinn?", "Move the screen?").to_string(),
+                    crate::tf!("„{s}“ fer í skjáahópinn „{g}“{from} og spilar eftir það dagskrá þess hóps.", "“{s}” goes to the screen group “{g}”{from} and then plays that group's schedule."),
+                    crate::i18n::t("Já, færa", "Yes, move").to_string(),
                 )
             }
         };
@@ -1706,7 +1733,7 @@ impl App {
                 if ui.add_sized([150.0, 38.0], danger_btn(&ok)).clicked() {
                     decided = Some(true);
                 }
-                if ui.add_sized([110.0, 38.0], secondary_btn("Hætta við")).clicked() {
+                if ui.add_sized([110.0, 38.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
                     decided = Some(false);
                 }
             });
@@ -1718,7 +1745,7 @@ impl App {
                 Confirm::DeleteContent(items, record) => {
                     // one after another; a copy of each is kept first so Ctrl+Z can put it back
                     let n = items.len();
-                    let label = if n == 1 { items[0].name.clone() } else { format!("{n} skrár") };
+                    let label = if n == 1 { items[0].name.clone() } else { crate::tf!("{n} skrár", "{n} files") };
                     let label2 = label.clone();
                     let token = self.session.lock().ok().and_then(|g| g.as_ref().map(|t| t.access.clone()));
                     self.lib_spawn(
@@ -1780,6 +1807,10 @@ pub(super) enum NameKind {
     Group,
     /// A new presentation as a copy of this one (its id and name).
     Copy { from_id: String, from_name: String },
+    /// A new name for a screen group, a presentation or a content file.
+    RenameGroup { id: String, old: String },
+    RenamePresentation { id: String, old: String },
+    RenameContent(ContentItem),
 }
 
 pub(super) struct NameDialog {
@@ -1802,7 +1833,56 @@ impl App {
 
     /// "+ Ný kynning" / "Afrita sem nýja kynningu…": a copy of `from` under a new name.
     pub(super) fn ask_copy_presentation(&mut self, from: &Presentation) {
-        self.lib.name_dialog = Some(NameDialog { kind: NameKind::Copy { from_id: from.id.clone(), from_name: from.name.clone() }, name: format!("{} – afrit", from.name) });
+        self.lib.name_dialog = Some(NameDialog { kind: NameKind::Copy { from_id: from.id.clone(), from_name: from.name.clone() }, name: crate::tf!("{} – afrit", "{} – copy", from.name) });
+    }
+
+    /// "Endurnefna…" on a screen group, a presentation or a content file.
+    pub(super) fn ask_rename_group(&mut self, g: &Group) {
+        self.lib.name_dialog = Some(NameDialog { kind: NameKind::RenameGroup { id: g.id.clone(), old: g.name.clone() }, name: g.name.clone() });
+    }
+
+    pub(super) fn ask_rename_presentation(&mut self, p: &Presentation) {
+        self.lib.name_dialog = Some(NameDialog { kind: NameKind::RenamePresentation { id: p.id.clone(), old: p.name.clone() }, name: p.name.clone() });
+    }
+
+    pub(super) fn ask_rename_content(&mut self, c: &ContentItem) {
+        self.lib.name_dialog = Some(NameDialog { kind: NameKind::RenameContent(c.clone()), name: c.name.clone() });
+    }
+
+    /// "Eyða…" on content files: those a presentation still uses are refused (taken out of it
+    /// first); the rest are asked about as before.
+    pub(super) fn ask_delete_content(&mut self, files: Vec<ContentItem>) {
+        let usage = self.lib.usage.clone().unwrap_or_default();
+        let (used, free): (Vec<ContentItem>, Vec<ContentItem>) = files.into_iter().partition(|c| usage.contains_key(&c.id));
+        if !used.is_empty() {
+            let list: Vec<String> = used
+                .iter()
+                .map(|c| {
+                    let names: Vec<String> = usage.get(&c.id).map(|v| v.iter().map(|(_, n)| n.clone()).collect()).unwrap_or_default();
+                    format!("„{}“ ({})", c.name, names.join(", "))
+                })
+                .collect();
+            self.toast(
+                crate::tf!(
+                    "Ekki hægt að eyða skrám sem eru í notkun: {}. Taktu þær fyrst út úr kynningunum.",
+                    "Files in use can't be deleted: {}. Take them out of the presentations first.",
+                    list.join("; ")
+                ),
+                ToastKind::Error,
+            );
+        }
+        if !free.is_empty() {
+            self.lib.confirm = Some(Confirm::DeleteContent(free, true));
+        }
+    }
+
+    /// Reads which presentations use each content file (once, again after changes).
+    pub(super) fn load_usage(&mut self, ctx: &egui::Context) {
+        if self.lib.usage.is_some() || self.lib.loading_usage || self.lib.sample || !self.signed_in() {
+            return;
+        }
+        self.lib.loading_usage = true;
+        self.lib_spawn(ctx, |t| LibMsg::Usage(library::content_usage(&t)), |e| LibMsg::Usage(Err(e)));
     }
 
     pub(super) fn ask_delete_group(&mut self, g: &Group, screens: usize) {
@@ -1823,7 +1903,7 @@ impl App {
                     if let Some(gs) = self.lib.groups.as_mut() {
                         gs.push(Group { id: id.clone(), name: name.clone(), devices: 0, entity: serde_json::json!({ "id": id, "name": name, "devicesCount": 0, "schedule": [] }) });
                     }
-                    self.toast(format!("Hópurinn „{name}“ er kominn (sýnidæmi)."), ToastKind::Ok);
+                    self.toast(crate::tf!("Hópurinn „{name}“ er kominn (sýnidæmi).", "The group “{name}” is ready (sample)."), ToastKind::Ok);
                 }
                 NameKind::Copy { from_id, .. } => {
                     if let Some(ps) = self.lib.presentations.as_mut() {
@@ -1833,15 +1913,31 @@ impl App {
                             ps.push(p);
                         }
                     }
-                    self.toast(format!("Kynningin „{name}“ er komin (sýnidæmi)."), ToastKind::Ok);
+                    self.toast(crate::tf!("Kynningin „{name}“ er komin (sýnidæmi).", "The presentation “{name}” is ready (sample)."), ToastKind::Ok);
+                }
+                NameKind::RenameGroup { id, .. } => {
+                    if let Some(g) = self.lib.groups.as_mut().and_then(|gs| gs.iter_mut().find(|g| g.id == id)) {
+                        g.name = name.clone();
+                        g.entity["name"] = serde_json::Value::from(name.clone());
+                    }
+                }
+                NameKind::RenamePresentation { id, .. } => {
+                    if let Some(p) = self.lib.presentations.as_mut().and_then(|ps| ps.iter_mut().find(|p| p.id == id)) {
+                        p.name = name.clone();
+                    }
+                }
+                NameKind::RenameContent(c) => {
+                    if let Some(x) = self.lib.content.as_mut().and_then(|cs| cs.iter_mut().find(|x| x.id == c.id)) {
+                        x.name = name.clone();
+                    }
                 }
             }
             return;
         }
         match kind {
             NameKind::Group => {
-                self.toast(format!("Bý til hópinn „{name}“…"), ToastKind::Info);
-                let (ok, fail) = (format!("Hópurinn „{name}“ er kominn. Dragðu skjái á hann."), format!("Gat ekki búið til hópinn „{name}“"));
+                self.toast(crate::tf!("Bý til hópinn „{name}“…", "Making the group “{name}”…"), ToastKind::Info);
+                let (ok, fail) = (crate::tf!("Hópurinn „{name}“ er kominn. Dragðu skjái á hann.", "The group “{name}” is ready. Drag screens onto it."), crate::tf!("Gat ekki búið til hópinn „{name}“", "Couldn't make the group “{name}”"));
                 let fail2 = fail.clone();
                 self.lib_spawn(
                     ctx,
@@ -1850,12 +1946,58 @@ impl App {
                 );
             }
             NameKind::Copy { from_id, from_name } => {
-                self.toast(format!("Bý til kynninguna „{name}“ úr „{from_name}“…"), ToastKind::Info);
-                let (ok, fail) = (format!("Kynningin „{name}“ er komin. Opnaðu hana til að skipta um myndir."), format!("Gat ekki búið til kynninguna „{name}“"));
+                self.toast(crate::tf!("Bý til kynninguna „{name}“ úr „{from_name}“…", "Making the presentation “{name}” from “{from_name}”…"), ToastKind::Info);
+                let (ok, fail) = (crate::tf!("Kynningin „{name}“ er komin. Opnaðu hana til að skipta um myndir.", "The presentation “{name}” is ready. Open it to change the pictures."), crate::tf!("Gat ekki búið til kynninguna „{name}“", "Couldn't make the presentation “{name}”"));
                 let fail2 = fail.clone();
                 self.lib_spawn(
                     ctx,
                     move |t| LibMsg::Changed { ok, fail, result: library::copy_presentation(&t, &from_id, &name), groups: false, presentations: true },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+            NameKind::RenameGroup { id, old } => {
+                if name == old {
+                    return;
+                }
+                let (ok, fail) = (crate::tf!("Hópurinn heitir nú „{name}“.", "The group is now called “{name}”."), crate::tf!("Gat ekki endurnefnt „{old}“", "Couldn't rename “{old}”"));
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::rename_group(&t, &id, &name), groups: true, presentations: false },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+            NameKind::RenamePresentation { id, old } => {
+                if name == old {
+                    return;
+                }
+                self.toast(crate::tf!("Endurnefni „{old}“…", "Renaming “{old}”…"), ToastKind::Info);
+                let (ok, fail) = (
+                    crate::tf!("Kynningin heitir nú „{name}“; skjáhóparnir sem spila hana spila hana áfram.", "The presentation is now called “{name}”; the screen groups that play it keep playing it."),
+                    crate::tf!("Gat ekki endurnefnt „{old}“", "Couldn't rename “{old}”"),
+                );
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::rename_presentation(&t, &id, &name), groups: true, presentations: true },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+            NameKind::RenameContent(c) => {
+                if name == c.name {
+                    return;
+                }
+                // the presentations that show it get the new name too, so they keep working
+                let users: Vec<String> = self.lib.usage.as_ref().and_then(|u| u.get(&c.id)).map(|v| v.iter().map(|(id, _)| id.clone()).collect()).unwrap_or_default();
+                self.toast(crate::tf!("Endurnefni „{}“…", "Renaming “{}”…", c.name), ToastKind::Info);
+                let (ok, fail) = (
+                    crate::tf!("Skráin heitir nú „{name}“.", "The file is now called “{name}”."),
+                    crate::tf!("Gat ekki endurnefnt „{}“", "Couldn't rename “{}”", c.name),
+                );
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::rename_content(&t, &c, &name, &users).map(|_| ()), groups: false, presentations: true },
                     move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
                 );
             }
@@ -1870,21 +2012,21 @@ impl App {
                     if let Some(gs) = self.lib.groups.as_mut() {
                         gs.retain(|g| g.id != id);
                     }
-                    self.toast(format!("Hópnum „{name}“ var eytt (sýnidæmi)."), ToastKind::Ok);
+                    self.toast(crate::tf!("Hópnum „{name}“ var eytt (sýnidæmi).", "The group “{name}” was deleted (sample)."), ToastKind::Ok);
                 }
                 DeleteAsk::Presentation { id, name } => {
                     if let Some(ps) = self.lib.presentations.as_mut() {
                         ps.retain(|p| p.id != id);
                     }
                     self.lib.pres_selected = None;
-                    self.toast(format!("Kynningunni „{name}“ var eytt (sýnidæmi)."), ToastKind::Ok);
+                    self.toast(crate::tf!("Kynningunni „{name}“ var eytt (sýnidæmi).", "The presentation “{name}” was deleted (sample)."), ToastKind::Ok);
                 }
             }
             return;
         }
         match ask {
             DeleteAsk::Group { id, name, .. } => {
-                let (ok, fail) = (format!("Hópnum „{name}“ var eytt."), format!("Gat ekki eytt hópnum „{name}“"));
+                let (ok, fail) = (crate::tf!("Hópnum „{name}“ var eytt.", "The group “{name}” was deleted."), crate::tf!("Gat ekki eytt hópnum „{name}“", "Couldn't delete the group “{name}”"));
                 let fail2 = fail.clone();
                 self.lib_spawn(
                     ctx,
@@ -1894,7 +2036,7 @@ impl App {
             }
             DeleteAsk::Presentation { id, name } => {
                 self.lib.pres_selected = None;
-                let (ok, fail) = (format!("Kynningunni „{name}“ var eytt. Skrárnar hennar eru áfram í efnissafninu."), format!("Gat ekki eytt kynningunni „{name}“"));
+                let (ok, fail) = (crate::tf!("Kynningunni „{name}“ var eytt. Skrárnar hennar eru áfram í efnissafninu.", "The presentation “{name}” was deleted. Its files stay in the content library."), crate::tf!("Gat ekki eytt kynningunni „{name}“", "Couldn't delete the presentation “{name}”"));
                 let fail2 = fail.clone();
                 self.lib_spawn(
                     ctx,
@@ -1909,8 +2051,23 @@ impl App {
     pub(super) fn manage_dialogs(&mut self, ctx: &egui::Context) {
         if let Some(d) = self.lib.name_dialog.as_mut() {
             let (title, hint, button) = match &d.kind {
-                NameKind::Group => ("Nýr skjáhópur".to_string(), "Hópurinn fær enga skjái fyrst: dragðu skjái á hann á eftir.".to_string(), "Búa til hóp"),
-                NameKind::Copy { from_name, .. } => ("Ný kynning".to_string(), format!("Afrit af „{from_name}“ með sömu myndum og tímum. Opnaðu hana svo og skiptu um myndir á tímalínunni."), "Búa til kynningu"),
+                NameKind::Group => (crate::i18n::t("Nýr skjáhópur", "New screen group").to_string(), crate::i18n::t("Hópurinn fær enga skjái fyrst: dragðu skjái á hann á eftir.", "The group starts with no screens: drag screens onto it afterwards.").to_string(), crate::i18n::t("Búa til hóp", "Make group")),
+                NameKind::Copy { from_name, .. } => (crate::i18n::t("Ný kynning", "New presentation").to_string(), crate::tf!("Afrit af „{from_name}“ með sömu myndum og tímum. Opnaðu hana svo og skiptu um myndir á tímalínunni.", "A copy of “{from_name}” with the same pictures and times. Then open it and change the pictures on the timeline."), crate::i18n::t("Búa til kynningu", "Make presentation")),
+                NameKind::RenameGroup { old, .. } => (
+                    crate::tf!("Endurnefna „{old}“", "Rename “{old}”"),
+                    crate::i18n::t("Skjáirnir í hópnum og dagskrá hans haldast.", "The group's screens and schedule stay as they are.").to_string(),
+                    crate::i18n::t("Endurnefna", "Rename"),
+                ),
+                NameKind::RenamePresentation { old, .. } => (
+                    crate::tf!("Endurnefna „{old}“", "Rename “{old}”"),
+                    crate::i18n::t("Kynningin er birt aftur undir nýja nafninu; skjáhóparnir sem spila hana spila hana áfram.", "The presentation is published again under the new name; the screen groups that play it keep playing it.").to_string(),
+                    crate::i18n::t("Endurnefna", "Rename"),
+                ),
+                NameKind::RenameContent(c) => (
+                    crate::tf!("Endurnefna „{}“", "Rename “{}”", c.name),
+                    crate::i18n::t("Kynningar sem sýna skrána fá nýja nafnið líka, svo þær halda áfram að virka.", "Presentations that show the file get the new name too, so they keep working.").to_string(),
+                    crate::i18n::t("Endurnefna", "Rename"),
+                ),
             };
             let mut make = false;
             let mut close = false;
@@ -1920,7 +2077,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(RichText::new(&hint).color(c_muted()));
                 ui.add_space(10.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Nafn").desired_width(400.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(crate::i18n::t("Nafn", "Name")).desired_width(400.0));
                 if !r.has_focus() && d.name.is_empty() {
                     r.request_focus();
                 }
@@ -1932,7 +2089,7 @@ impl App {
                     if ui.add_enabled(!d.name.trim().is_empty(), primary_btn(button)).clicked() {
                         make = true;
                     }
-                    if ui.add(secondary_btn("Hætta við")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.add(secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         close = true;
                     }
                 });
@@ -1948,14 +2105,14 @@ impl App {
         if let Some(ask) = self.lib.delete_ask.clone() {
             let (title, text, blocked) = match &ask {
                 DeleteAsk::Group { name, screens, .. } if *screens > 0 => (
-                    format!("Eyða hópnum „{name}“?"),
-                    format!("Í hópnum eru {screens} skjáir. Dragðu þá fyrst á annan hóp; BrightSign leyfir ekki að eyða hópi með skjám."),
+                    crate::tf!("Eyða hópnum „{name}“?", "Delete the group “{name}”?"),
+                    crate::tf!("Í hópnum eru {screens} skjáir. Dragðu þá fyrst á annan hóp; BrightSign leyfir ekki að eyða hópi með skjám.", "The group has {screens} screens. Drag them onto another group first; BrightSign doesn't allow deleting a group with screens."),
                     true,
                 ),
-                DeleteAsk::Group { name, .. } => (format!("Eyða hópnum „{name}“?"), "Hópurinn og tímaáætlun hans hverfa úr BrightSign aðganginum.".to_string(), false),
+                DeleteAsk::Group { name, .. } => (crate::tf!("Eyða hópnum „{name}“?", "Delete the group “{name}”?"), crate::i18n::t("Hópurinn og tímaáætlun hans hverfa úr BrightSign aðganginum.", "The group and its schedule disappear from the BrightSign account.").to_string(), false),
                 DeleteAsk::Presentation { name, .. } => (
-                    format!("Eyða kynningunni „{name}“?"),
-                    "Kynningin hverfur úr BrightSign aðganginum. Myndirnar og myndböndin hennar eru áfram í efnissafninu. Skjáhópar sem spila hana þurfa aðra kynningu.".to_string(),
+                    crate::tf!("Eyða kynningunni „{name}“?", "Delete the presentation “{name}”?"),
+                    crate::i18n::t("Kynningin hverfur úr BrightSign aðganginum. Myndirnar og myndböndin hennar eru áfram í efnissafninu. Skjáhópar sem spila hana þurfa aðra kynningu.", "The presentation disappears from the BrightSign account. Its pictures and videos stay in the content library. Screen groups that play it need another presentation.").to_string(),
                     false,
                 ),
             };
@@ -1968,10 +2125,10 @@ impl App {
                 ui.label(RichText::new(&text).color(c_muted()));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if !blocked && ui.add(danger_btn("Eyða")).clicked() {
+                    if !blocked && ui.add(danger_btn(crate::i18n::t("Eyða", "Delete"))).clicked() {
                         yes = true;
                     }
-                    if ui.add(secondary_btn(if blocked { "Í lagi" } else { "Hætta við" })).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.add(secondary_btn(if blocked { crate::i18n::t("Í lagi", "OK") } else { crate::i18n::t("Hætta við", "Cancel") })).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         close = true;
                     }
                 });

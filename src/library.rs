@@ -131,7 +131,7 @@ pub fn media_type(name: &str) -> &'static str {
 }
 
 fn sha1_hex(path: &Path) -> Result<String, String> {
-    let mut f = std::fs::File::open(path).map_err(|e| format!("Gat ekki opnað skrána: {e}"))?;
+    let mut f = std::fs::File::open(path).map_err(|e| crate::tf!("Gat ekki opnað skrána: {e}", "Couldn't open the file: {e}"))?;
     let mut h = Sha1::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -150,11 +150,11 @@ fn upload_agent() -> ureq::Agent {
 
 fn upload_error(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Status(401, _) | ureq::Error::Status(403, _) => "BSN.cloud hafnaði upphleðslunni. Skráðu þig inn aftur.".into(),
+        ureq::Error::Status(401, _) | ureq::Error::Status(403, _) => crate::i18n::t("BSN.cloud hafnaði upphleðslunni. Skráðu þig inn aftur.", "BSN.cloud refused the upload. Sign in again.").into(),
         ureq::Error::Status(code, r) => {
             let body = r.into_string().unwrap_or_default();
             let msg = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("message").or_else(|| v.pointer("/error/message")).and_then(|m| m.as_str()).map(String::from));
-            msg.unwrap_or_else(|| format!("BSN.cloud svaraði með villu ({code})."))
+            msg.unwrap_or_else(|| crate::tf!("BSN.cloud svaraði með villu ({code}).", "BSN.cloud answered with an error ({code})."))
         }
         other => bsn::transport_error(other),
     }
@@ -187,7 +187,7 @@ pub fn upload_replacing(t: &Tokens, path: &Path, folder: &str, existing: Option<
     let Some(old) = existing else { return upload(t, path, folder, None, progress) };
     let (res, temp) = match upload(t, path, folder, None, progress) {
         Ok(r) => (r, None),
-        Err(e) if e.contains("Skráðu þig inn") => return Err(e),
+        Err(e) if e.contains(crate::i18n::t("Skráðu þig inn", "Sign in")) => return Err(e),
         Err(_) => {
             let temp = temp_name(&old.name);
             (upload(t, path, folder, Some(&temp), progress)?, Some(temp))
@@ -205,7 +205,7 @@ pub fn upload_replacing(t: &Tokens, path: &Path, folder: &str, existing: Option<
         .find(|c| !new_id.is_empty() && c.id == new_id)
         .or_else(|| all.iter().find(|c| c.folder == folder && c.name == wanted && c.id != old.id))
         .cloned()
-        .ok_or("Nýja skráin fannst ekki í efnissafninu eftir upphleðslu.")?;
+        .ok_or(crate::i18n::t("Nýja skráin fannst ekki í efnissafninu eftir upphleðslu.", "The new file wasn't found in the content library after the upload."))?;
     let mut count = 0;
     let mut failed = Vec::new();
     for p in presentations(t)? {
@@ -232,9 +232,9 @@ pub fn upload(t: &Tokens, path: &Path, folder: &str, as_name: Option<&str>, prog
     let folder = norm_path(folder);
     let name = match as_name {
         Some(n) => n.to_string(),
-        None => path.file_name().and_then(|n| n.to_str()).ok_or("Ógilt skráarheiti")?.to_string(),
+        None => path.file_name().and_then(|n| n.to_str()).ok_or(crate::i18n::t("Ógilt skráarheiti", "Invalid file name"))?.to_string(),
     };
-    let meta = std::fs::metadata(path).map_err(|e| format!("Gat ekki lesið skrána: {e}"))?;
+    let meta = std::fs::metadata(path).map_err(|e| crate::tf!("Gat ekki lesið skrána: {e}", "Couldn't read the file: {e}"))?;
     let size = meta.len();
     let modified: chrono::DateTime<chrono::Utc> = meta.modified().map(Into::into).unwrap_or_else(|_| chrono::Utc::now());
     progress(0.0);
@@ -264,10 +264,10 @@ pub fn upload(t: &Tokens, path: &Path, folder: &str, as_name: Option<&str>, prog
         .into_string()
         .ok()
         .and_then(|b| serde_json::from_str(&b).ok())
-        .ok_or("Óvænt svar frá BSN.cloud.")?;
+        .ok_or(crate::i18n::t("Óvænt svar frá BSN.cloud.", "Unexpected answer from BSN.cloud."))?;
     let token = s(&start, "uploadToken");
     if token.is_empty() {
-        return Err("BSN.cloud byrjaði ekki upphleðsluna.".into());
+        return Err(crate::i18n::t("BSN.cloud byrjaði ekki upphleðsluna.", "BSN.cloud didn't start the upload.").into());
     }
     params["uploadToken"] = json!(token);
     let item_url = format!("{base}{}/", bsn::encode(&token));
@@ -509,7 +509,7 @@ pub fn cache_name(url: &str, name: &str) -> String {
 /// `progress` gets bytes done and the total when the server tells it.
 pub fn cache_file(url: &str, name: &str, token: Option<&str>, progress: &dyn Fn(u64, Option<u64>)) -> Result<std::path::PathBuf, String> {
     let dir = cache_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Gat ekki búið til skyndiminni: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| crate::tf!("Gat ekki búið til skyndiminni: {e}", "Couldn't make the cache: {e}"))?;
     let path = dir.join(cache_name(url, name));
     if std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(path);
@@ -531,7 +531,7 @@ pub fn cache_file(url: &str, name: &str, token: Option<&str>, progress: &dyn Fn(
     let mut buf = vec![0u8; 256 * 1024];
     let mut done = 0u64;
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("Niðurhal rofnaði: {e}"))?;
+        let n = reader.read(&mut buf).map_err(|e| crate::tf!("Niðurhal rofnaði: {e}", "The download broke off: {e}"))?;
         if n == 0 {
             break;
         }
@@ -589,10 +589,10 @@ pub fn add_image_state(autoplay: &mut Value, file: &str, secs: u32) -> Result<()
             Some((p.clone(), sp, n))
         })
         .max_by_key(|(_, _, n)| *n)
-        .ok_or("Kynningin hefur engan spilunarlista með myndum.")?;
+        .ok_or(crate::i18n::t("Kynningin hefur engan spilunarlista með myndum.", "The presentation has no playlist with pictures."))?;
     let (pl_ptr, states_ptr, _) = best;
     let pl = autoplay.pointer(&pl_ptr).cloned().unwrap_or(Value::Null);
-    let trans_ptr = array_where(&pl, pl_ptr.clone(), &is_trans).ok_or("Kynningin hefur engar færslur milli mynda.")?;
+    let trans_ptr = array_where(&pl, pl_ptr.clone(), &is_trans).ok_or(crate::i18n::t("Kynningin hefur engar færslur milli mynda.", "The presentation has no transitions between pictures."))?;
     let order: Vec<String> = play_sequence(&pl).iter().map(|i| i.file.clone()).collect();
     let states = autoplay.pointer(&states_ptr).and_then(|a| a.as_array()).cloned().unwrap_or_default();
     let trans = autoplay.pointer(&trans_ptr).and_then(|a| a.as_array()).cloned().unwrap_or_default();
@@ -615,13 +615,13 @@ pub fn add_image_state(autoplay: &mut Value, file: &str, secs: u32) -> Result<()
         .find_map(|n| states.iter().find(|x| name_of(x) == *n && x.get("imageItem").is_some()))
         .or_else(|| states.iter().find(|x| x.get("imageItem").is_some()))
         .cloned()
-        .ok_or("Kynningin hefur enga mynd til að byggja nýja mynd á.")?;
+        .ok_or(crate::i18n::t("Kynningin hefur enga mynd til að byggja nýja mynd á.", "The presentation has no picture to base a new picture on."))?;
     let template_trans = trans
         .iter()
         .find(|t| t.get("sourceMediaState").and_then(|s| s.as_str()) == Some(name_of(&template_state).as_str()) && t.pointer("/userEvent/name").and_then(|n| n.as_str()) == Some("timeout"))
         .or_else(|| trans.iter().find(|t| t.pointer("/userEvent/name").and_then(|n| n.as_str()) == Some("timeout")))
         .cloned()
-        .ok_or("Kynningin hefur engan sýningartíma til að byggja á.")?;
+        .ok_or(crate::i18n::t("Kynningin hefur engan sýningartíma til að byggja á.", "The presentation has no display time to base it on."))?;
     let mut new_name = format!("{}_skj", file);
     let mut k = 1;
     while states.iter().any(|x| name_of(x) == new_name) {
@@ -643,8 +643,8 @@ pub fn add_image_state(autoplay: &mut Value, file: &str, secs: u32) -> Result<()
             lt["targetMediaState"] = Value::from(new_name.clone());
         }
     }
-    autoplay.pointer_mut(&states_ptr).and_then(|a| a.as_array_mut()).ok_or("Gat ekki bætt við mynd.")?.push(state);
-    autoplay.pointer_mut(&trans_ptr).and_then(|a| a.as_array_mut()).ok_or("Gat ekki bætt við mynd.")?.push(t);
+    autoplay.pointer_mut(&states_ptr).and_then(|a| a.as_array_mut()).ok_or(crate::i18n::t("Gat ekki bætt við mynd.", "Couldn't add the picture."))?.push(state);
+    autoplay.pointer_mut(&trans_ptr).and_then(|a| a.as_array_mut()).ok_or(crate::i18n::t("Gat ekki bætt við mynd.", "Couldn't add the picture."))?.push(t);
     let _ = order;
     Ok(())
 }
@@ -678,9 +678,9 @@ fn main_playlist(autoplay: &Value) -> Result<(String, String, String), String> {
             Some((p.clone(), sp, n))
         })
         .max_by_key(|(_, _, n)| *n)
-        .ok_or("Kynningin hefur engan spilunarlista með myndum eða myndböndum.")?;
+        .ok_or(crate::i18n::t("Kynningin hefur engan spilunarlista með myndum eða myndböndum.", "The presentation has no playlist with pictures or videos."))?;
     let pl = autoplay.pointer(&pl_ptr).cloned().unwrap_or(Value::Null);
-    let trans_ptr = array_where(&pl, pl_ptr.clone(), &is_trans).ok_or("Kynningin hefur engar færslur á milli atriða.")?;
+    let trans_ptr = array_where(&pl, pl_ptr.clone(), &is_trans).ok_or(crate::i18n::t("Kynningin hefur engar færslur á milli atriða.", "The presentation has no transitions between items."))?;
     Ok((pl_ptr, states_ptr, trans_ptr))
 }
 
@@ -709,7 +709,7 @@ fn state_file(state: &Value) -> Option<(String, &'static str)> {
 /// and, where a file was replaced everywhere, the project file. Returns what changed, in words.
 pub fn apply_timeline(autoplay: &mut Value, project: &mut Value, files: &mut Vec<Value>, known: &[PresFile], slides: &[SlideSpec]) -> Result<Vec<String>, String> {
     if slides.is_empty() {
-        return Err("Kynningin verður að hafa að minnsta kosti eitt atriði á tímalínunni.".into());
+        return Err(crate::i18n::t("Kynningin verður að hafa að minnsta kosti eitt atriði á tímalínunni.", "The presentation must have at least one item on the timeline.").into());
     }
     let (pl_ptr, states_ptr, trans_ptr) = main_playlist(autoplay)?;
     let mut states = autoplay.pointer(&states_ptr).and_then(|a| a.as_array()).cloned().unwrap_or_default();
@@ -727,10 +727,10 @@ pub fn apply_timeline(autoplay: &mut Value, project: &mut Value, files: &mut Vec
         let kind = if s.file.media.is_empty() { media_type(&s.file.name).to_string() } else { s.file.media.clone() };
         match s.state.as_ref().and_then(|n| states.iter().position(|x| name_of(x) == *n)) {
             Some(i) => {
-                let (old_file, old_kind) = state_file(&states[i]).ok_or("Óvænt atriði í spilunarskránni.")?;
+                let (old_file, old_kind) = state_file(&states[i]).ok_or(crate::i18n::t("Óvænt atriði í spilunarskránni.", "Unexpected item in the playlist."))?;
                 if old_file != s.file.name {
                     if old_kind != kind {
-                        return Err(format!("„{old_file}“ er {old_kind} en „{}“ er {kind}; settu skrá af sömu tegund í staðinn.", s.file.name));
+                        return Err(crate::tf!("„{old_file}“ er {old_kind} en „{}“ er {kind}; settu skrá af sömu tegund í staðinn.", "“{old_file}” is {old_kind} but “{}” is {kind}; put in a file of the same kind.", s.file.name));
                     }
                     let old = known.iter().find(|f| f.name == old_file).cloned().unwrap_or(PresFile {
                         url: String::new(),
@@ -756,7 +756,7 @@ pub fn apply_timeline(autoplay: &mut Value, project: &mut Value, files: &mut Vec
                     .find(|x| x.get(key).is_some())
                     .or_else(|| states.iter().find(|x| x.get(key).is_some()))
                     .cloned()
-                    .ok_or_else(|| format!("Kynningin hefur ekkert atriði af tegundinni {kind} til að byggja „{}“ á.", s.file.name))?;
+                    .ok_or_else(|| crate::tf!("Kynningin hefur ekkert atriði af tegundinni {kind} til að byggja „{}“ á.", "The presentation has no item of the kind {kind} to base “{}” on.", s.file.name))?;
                 let mut name = format!("{}_skj", s.file.name);
                 let mut k = 1;
                 while states.iter().any(|x| name_of(x) == name) || new_states.iter().any(|(n, _)| *n == name) {
@@ -804,7 +804,7 @@ pub fn apply_timeline(autoplay: &mut Value, project: &mut Value, files: &mut Vec
                 if let (Some(secs), "timeout") = (spec.secs, event_of(&trans[ti]).as_str()) {
                     let old = trans[ti].pointer("/userEvent/data").and_then(interval_of);
                     if old != Some(secs) && spec.state.is_some() {
-                        notes.push(format!("{}: {secs} sek", spec.file.name));
+                        notes.push(crate::tf!("{}: {secs} sek", "{}: {secs} s", spec.file.name));
                     }
                     trans[ti]["userEvent"]["data"] = json!({ "interval": secs });
                 }
@@ -817,7 +817,7 @@ pub fn apply_timeline(autoplay: &mut Value, project: &mut Value, files: &mut Vec
                     .find(|t| if want_timeout { event_of(t) == "timeout" } else { event_of(t) != "timeout" && chain_kind(t) })
                     .or_else(|| trans.iter().find(|t| chain_kind(t)))
                     .cloned()
-                    .ok_or("Kynningin hefur enga færslu milli atriða til að byggja á.")?;
+                    .ok_or(crate::i18n::t("Kynningin hefur enga færslu milli atriða til að byggja á.", "The presentation has no transition between items to base it on."))?;
                 let mut t = template;
                 t["sourceMediaState"] = Value::from(name.clone());
                 t["targetMediaState"] = Value::from(next);
@@ -830,8 +830,8 @@ pub fn apply_timeline(autoplay: &mut Value, project: &mut Value, files: &mut Vec
             }
         }
     }
-    *autoplay.pointer_mut(&states_ptr).ok_or("Gat ekki breytt spilunarskránni.")? = Value::Array(states);
-    *autoplay.pointer_mut(&trans_ptr).ok_or("Gat ekki breytt spilunarskránni.")? = Value::Array(trans);
+    *autoplay.pointer_mut(&states_ptr).ok_or(crate::i18n::t("Gat ekki breytt spilunarskránni.", "Couldn't change the playlist."))? = Value::Array(states);
+    *autoplay.pointer_mut(&trans_ptr).ok_or(crate::i18n::t("Gat ekki breytt spilunarskránni.", "Couldn't change the playlist."))? = Value::Array(trans);
     if let Some(pl) = autoplay.pointer_mut(&pl_ptr) {
         pl["initialMediaStateName"] = Value::from(order[0].clone());
     }
@@ -876,8 +876,8 @@ pub struct Docs {
 /// documents before and after, so the change can be undone.
 pub fn save_timeline(t: &Tokens, detail: &PresentationDetail, slides: &[SlideSpec]) -> Result<(Docs, Docs), String> {
     let e = &detail.entity;
-    let project0 = stored_json(e.get("projectFile"), "verkefnisskrá (bpfx)")?;
-    let autoplay0 = stored_json(e.get("autoplayFile"), "spilunarskrá (autoplay)")?;
+    let project0 = stored_json(e.get("projectFile"), crate::i18n::t("verkefnisskrá (bpfx)", "project file (bpfx)"))?;
+    let autoplay0 = stored_json(e.get("autoplayFile"), crate::i18n::t("spilunarskrá (autoplay)", "playlist (autoplay)"))?;
     let files0 = e.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
     let (mut project, mut autoplay, mut files) = (project0.clone(), autoplay0.clone(), files0.clone());
     apply_timeline(&mut autoplay, &mut project, &mut files, &detail.files, slides)?;
@@ -1052,7 +1052,7 @@ pub fn presentation_detail(t: &Tokens, id: &str) -> Result<PresentationDetail, S
         .map(|a| a.iter().map(|g| { let n = s(g, "name"); if n.is_empty() { s(g, "id") } else { n } }).collect())
         .unwrap_or_default();
     // The autoplay file tells how long each image shows; a presentation without one still opens.
-    let autoplay = stored_json(entity.get("autoplayFile"), "spilunarskrá").ok();
+    let autoplay = stored_json(entity.get("autoplayFile"), crate::i18n::t("spilunarskrá", "playlist")).ok();
     let durations = autoplay.as_ref().map(image_durations).unwrap_or_default();
     let sequence = autoplay.as_ref().map(play_sequence).unwrap_or_default();
     Ok(PresentationDetail { entity, files, groups, durations, sequence })
@@ -1060,17 +1060,17 @@ pub fn presentation_detail(t: &Tokens, id: &str) -> Result<PresentationDetail, S
 
 /// A stored presentation file (project or autoplay) read from its `path`, as getStoredJsonFile does.
 fn stored_json(file: Option<&Value>, what: &str) -> Result<Value, String> {
-    let path = file.map(|f| s(f, "path")).filter(|p| !p.is_empty()).ok_or_else(|| format!("Kynningin hefur enga {what} í BSN.cloud."))?;
+    let path = file.map(|f| s(f, "path")).filter(|p| !p.is_empty()).ok_or_else(|| crate::tf!("Kynningin hefur enga {what} í BSN.cloud.", "The presentation has no {what} in BSN.cloud."))?;
     let text = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(60))
         .build()
         .get(&path)
         .call()
-        .map_err(|e| format!("Gat ekki sótt {what}: {}", bsn::transport_error(e)))?
+        .map_err(|e| crate::tf!("Gat ekki sótt {what}: {}", "Couldn't get the {what}: {}", bsn::transport_error(e)))?
         .into_string()
         .map_err(|e| e.to_string())?;
     serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|_| format!("{what} er á eldra sniði sem BrightIdea getur ekki breytt. Opnaðu kynninguna einu sinni í BA connected og vistaðu hana."))
+        .map_err(|_| crate::tf!("{what} er á eldra sniði sem BrightIdea getur ekki breytt. Opnaðu kynninguna einu sinni í BA connected og vistaðu hana.", "The {what} is in an older format that BrightIdea can't change. Open the presentation once in BA connected and save it."))
 }
 
 fn hash_core(h: &str) -> String {
@@ -1184,29 +1184,29 @@ fn stored_ref(v: Option<&Value>) -> Value {
 /// (type "Stored"), status "Published" and the updated `files` list.
 pub fn replace_files(t: &Tokens, detail: &PresentationDetail, swaps: &[(PresFile, ContentItem)], durations: &[(String, u32)], adds: &[(ContentItem, u32)]) -> Result<(), String> {
     let e = &detail.entity;
-    let mut project = stored_json(e.get("projectFile"), "verkefnisskrá (bpfx)")?;
-    let mut autoplay = stored_json(e.get("autoplayFile"), "spilunarskrá (autoplay)")?;
+    let mut project = stored_json(e.get("projectFile"), crate::i18n::t("verkefnisskrá (bpfx)", "project file (bpfx)"))?;
+    let mut autoplay = stored_json(e.get("autoplayFile"), crate::i18n::t("spilunarskrá (autoplay)", "playlist (autoplay)"))?;
     // Display times first, while the files still have their old names.
     for (file, secs) in durations {
         if set_image_duration(&mut autoplay, &mut project, file, *secs) == 0 {
-            return Err(format!("Fann engan sýningartíma fyrir „{file}“ í spilunarskránni; engu var breytt."));
+            return Err(crate::tf!("Fann engan sýningartíma fyrir „{file}“ í spilunarskránni; engu var breytt.", "Found no display time for “{file}” in the playlist; nothing was changed."));
         }
     }
     for (old, new) in swaps {
         if old.media != new.media && !(old.media.is_empty() || new.media.is_empty()) {
-            return Err(format!("„{}“ er {} en „{}“ er {}; veldu skrá af sömu tegund.", old.name, old.media, new.name, new.media));
+            return Err(crate::tf!("„{}“ er {} en „{}“ er {}; veldu skrá af sömu tegund.", "“{}” is {} but “{}” is {}; choose a file of the same kind.", old.name, old.media, new.name, new.media));
         }
         let a = swap_file(&mut autoplay, old, new);
         let p = swap_file(&mut project, old, new);
         if a == 0 {
-            return Err(format!("Fann „{}“ ekki í spilunarskrá kynningarinnar; engu var breytt.", old.name));
+            return Err(crate::tf!("Fann „{}“ ekki í spilunarskrá kynningarinnar; engu var breytt.", "Couldn't find “{}” in the presentation's playlist; nothing was changed.", old.name));
         }
         let _ = p;
     }
     // New pictures go at the end of the loop (autoplay only; the project file keeps its states).
     for (c, secs) in adds {
         if c.media != "Image" {
-            return Err(format!("Aðeins er hægt að bæta myndum við hér; „{}“ er {}.", c.name, c.media));
+            return Err(crate::tf!("Aðeins er hægt að bæta myndum við hér; „{}“ er {}.", "Only pictures can be added here; “{}” is {}.", c.name, c.media));
         }
         add_image_state(&mut autoplay, &c.name, *secs)?;
     }
@@ -1363,7 +1363,7 @@ fn rotation_plugin_content(t: &Tokens) -> Result<ContentItem, String> {
     let path = dir.join(ROTATE_PLUGIN_FILE);
     std::fs::write(&path, ROTATE_PLUGIN_SOURCE).map_err(|e| e.to_string())?;
     upload(t, &path, "\\", None, &|_| {})?;
-    find(t)?.ok_or_else(|| "Snúningsviðbótin fannst ekki í efnissafninu eftir upphleðslu.".to_string())
+    find(t)?.ok_or_else(|| crate::i18n::t("Snúningsviðbótin fannst ekki í efnissafninu eftir upphleðslu.", "The turning plugin wasn't found in the content library after the upload.").to_string())
 }
 
 /// Makes sure the presentation keeps a turned screen turned: adds the video-mode plugin to its
@@ -1371,14 +1371,14 @@ fn rotation_plugin_content(t: &Tokens) -> Result<ContentItem, String> {
 /// Returns false when it already had it. The project file (bpfx) is sent back unchanged.
 pub fn ensure_rotation_plugin(t: &Tokens, presentation_id: &str) -> Result<bool, String> {
     let entity = bsn::api(t, "GET", &format!("Presentations/{}/", bsn::encode(presentation_id)), None)?;
-    let project = stored_json(entity.get("projectFile"), "verkefnisskrá (bpfx)")?;
-    let mut autoplay = stored_json(entity.get("autoplayFile"), "spilunarskrá (autoplay)")?;
+    let project = stored_json(entity.get("projectFile"), crate::i18n::t("verkefnisskrá (bpfx)", "project file (bpfx)"))?;
+    let mut autoplay = stored_json(entity.get("autoplayFile"), crate::i18n::t("spilunarskrá (autoplay)", "playlist (autoplay)"))?;
     if has_rotation_plugin(&entity, &autoplay) {
         return Ok(false);
     }
     let plugin = rotation_plugin_content(t)?;
     // The autoplay file: meta.videoModePlugins [{ name, functionName }] (jsonParseVideoModePlugin).
-    let meta = autoplay.get_mut("meta").and_then(|m| m.as_object_mut()).ok_or("Spilunarskrá kynningarinnar er á óvæntu sniði.")?;
+    let meta = autoplay.get_mut("meta").and_then(|m| m.as_object_mut()).ok_or(crate::i18n::t("Spilunarskrá kynningarinnar er á óvæntu sniði.", "The presentation's playlist is in an unexpected format."))?;
     let list = meta.entry("videoModePlugins").or_insert_with(|| json!([]));
     if !list.is_array() {
         *list = json!([]);
@@ -1800,7 +1800,7 @@ mod tests {
 pub fn create_group(t: &Tokens, name: &str) -> Result<Group, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Hópurinn þarf nafn.".into());
+        return Err(crate::i18n::t("Hópurinn þarf nafn.", "The group needs a name.").into());
     }
     let first = bsn::api(t, "POST", "Groups/Regular/", Some(json!({ "name": name, "description": "" })));
     let made = match first {
@@ -1825,7 +1825,7 @@ pub fn create_group(t: &Tokens, name: &str) -> Result<Group, String> {
     if !s(&made, "id").is_empty() {
         return Ok(group_from(made));
     }
-    groups(t)?.into_iter().find(|g| g.name == name).ok_or_else(|| "BSN.cloud bjó hópinn til en hann fannst ekki á eftir.".to_string())
+    groups(t)?.into_iter().find(|g| g.name == name).ok_or_else(|| crate::i18n::t("BSN.cloud bjó hópinn til en hann fannst ekki á eftir.", "BSN.cloud made the group but it couldn't be found afterwards.").to_string())
 }
 
 /// Deletes a screen group (DELETE Groups/Regular/<id>/). BSN.cloud refuses a group that still
@@ -1844,11 +1844,11 @@ pub fn delete_presentation(t: &Tokens, id: &str) -> Result<(), String> {
 pub fn copy_presentation(t: &Tokens, from_id: &str, new_name: &str) -> Result<(), String> {
     let new_name = new_name.trim();
     if new_name.is_empty() {
-        return Err("Kynningin þarf nafn.".into());
+        return Err(crate::i18n::t("Kynningin þarf nafn.", "The presentation needs a name.").into());
     }
     let e = bsn::api(t, "GET", &format!("Presentations/{}/", bsn::encode(from_id)), None)?;
-    let project = stored_json(e.get("projectFile"), "verkefnisskrá (bpfx)")?;
-    let autoplay = stored_json(e.get("autoplayFile"), "spilunarskrá (autoplay)")?;
+    let project = stored_json(e.get("projectFile"), crate::i18n::t("verkefnisskrá (bpfx)", "project file (bpfx)"))?;
+    let autoplay = stored_json(e.get("autoplayFile"), crate::i18n::t("spilunarskrá (autoplay)", "playlist (autoplay)"))?;
     let files = e.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
     let mut copy = e.clone();
     if let Some(o) = copy.as_object_mut() {
@@ -1856,4 +1856,94 @@ pub fn copy_presentation(t: &Tokens, from_id: &str, new_name: &str) -> Result<()
         o.insert("name".into(), Value::from(new_name));
     }
     publish_as(t, &copy, project, autoplay, files, None, true)
+}
+
+// ---------- renaming ----------
+
+/// Renames a screen group (GET, new name, PUT Groups/Regular/<id>/).
+pub fn rename_group(t: &Tokens, id: &str, new_name: &str) -> Result<(), String> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err(crate::i18n::t("Hópurinn þarf nafn.", "The group needs a name.").into());
+    }
+    let path = format!("Groups/Regular/{}/", bsn::encode(id));
+    let mut entity = bsn::api(t, "GET", &path, None)?;
+    entity["name"] = Value::from(new_name);
+    bsn::api(t, "PUT", &path, Some(entity)).map(|_| ())
+}
+
+/// Renames a presentation: published again under the new name (the same files, project and
+/// autoplay file), and the screen groups' schedules that play it show the new name too (they
+/// point at it by id, so nothing stops playing).
+pub fn rename_presentation(t: &Tokens, id: &str, new_name: &str) -> Result<(), String> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err(crate::i18n::t("Kynningin þarf nafn.", "The presentation needs a name.").into());
+    }
+    let mut e = bsn::api(t, "GET", &format!("Presentations/{}/", bsn::encode(id)), None)?;
+    let project = stored_json(e.get("projectFile"), crate::i18n::t("verkefnisskrá (bpfx)", "project file (bpfx)"))?;
+    let autoplay = stored_json(e.get("autoplayFile"), crate::i18n::t("spilunarskrá (autoplay)", "playlist (autoplay)"))?;
+    let files = e.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+    e["name"] = Value::from(new_name);
+    publish_as(t, &e, project, autoplay, files, None, false)?;
+    // the schedules that play it: the new name beside the same id
+    for g in groups(t)? {
+        let mut sched = g.schedule();
+        let mut changed = false;
+        for entry in sched.iter_mut() {
+            if entry.get("presentationId").map(|v| same_id(v, id)).unwrap_or(false) {
+                entry["presentationName"] = Value::from(new_name);
+                changed = true;
+            }
+        }
+        if changed {
+            save_schedule(t, &g.id, sched)?;
+        }
+    }
+    Ok(())
+}
+
+/// Renames a file in the content library and keeps every presentation that shows it working:
+/// the file is renamed in BSN.cloud (PUT Content/<id>/ with the new name), then each presentation
+/// that uses it is published again with the new name in its playlist (the same file id).
+pub fn rename_content(t: &Tokens, item: &ContentItem, new_name: &str, users: &[String]) -> Result<usize, String> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() || new_name.contains(['\\', '/']) {
+        return Err(crate::i18n::t("Ógilt skráarheiti", "Invalid file name").into());
+    }
+    let path = format!("Content/{}/", bsn::encode(&item.id));
+    let mut entity = bsn::api(t, "GET", &path, None)?;
+    for k in ["fileName", "name"] {
+        if entity.get(k).is_some() {
+            entity[k] = Value::from(new_name);
+        }
+    }
+    if let Some(vp) = entity.get("virtualPath").and_then(|v| v.as_str()).map(String::from) {
+        // the folder stays, the last part is the new name
+        let folder = vp.rfind('\\').map(|i| &vp[..=i]).unwrap_or("\\").to_string();
+        entity["virtualPath"] = Value::from(format!("{folder}{new_name}"));
+    }
+    bsn::api(t, "PUT", &path, Some(entity))?;
+    let mut renamed = item.clone();
+    renamed.name = new_name.to_string();
+    let mut n = 0;
+    for pid in users {
+        let detail = presentation_detail(t, pid)?;
+        let Some(old) = detail.files.iter().find(|f| f.id == item.id).cloned() else { continue };
+        replace_files(t, &detail, &[(old, renamed.clone())], &[], &[])?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Which presentations use each file of the content library: file id → (presentation id, name).
+pub fn content_usage(t: &Tokens) -> Result<std::collections::HashMap<String, Vec<(String, String)>>, String> {
+    let mut map: std::collections::HashMap<String, Vec<(String, String)>> = std::collections::HashMap::new();
+    for p in presentations(t)? {
+        let Ok(d) = presentation_detail(t, &p.id) else { continue };
+        for f in &d.files {
+            map.entry(f.id.clone()).or_default().push((p.id.clone(), p.name.clone()));
+        }
+    }
+    Ok(map)
 }

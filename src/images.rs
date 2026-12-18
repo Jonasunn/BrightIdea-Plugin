@@ -130,11 +130,11 @@ impl App {
     pub(super) fn open_viewer(&mut self, ctx: &egui::Context, title: impl Into<String>, items: Vec<ViewItem>) {
         let title = title.into();
         if items.is_empty() {
-            self.toast("Ekkert til að forskoða", ToastKind::Info);
+            self.toast(crate::i18n::t("Ekkert til að forskoða", "Nothing to preview"), ToastKind::Info);
             return;
         }
         let job = self.viewer_jobs.len();
-        self.viewer_jobs.push(Some(ViewerJob { title: title.clone(), text: "Undirbý…".into(), frac: 0.0 }));
+        self.viewer_jobs.push(Some(ViewerJob { title: title.clone(), text: crate::i18n::t("Undirbý…", "Preparing…").into(), frac: 0.0 }));
         let token = self.session.lock().ok().and_then(|g| g.as_ref().map(|t| t.access.clone()));
         let tx = self.tx.clone();
         let c = ctx.clone();
@@ -158,7 +158,7 @@ impl App {
                             let path = crate::library::cache_file(&url, &it.name, token.as_deref(), &|done, total| {
                                 let f = total.map(|t| done as f32 / t.max(1) as f32).unwrap_or(0.0);
                                 let mb = done as f32 / 1_048_576.0;
-                                send(format!("Sæki „{name}“ í skyndiminni ({k1}/{n}) – {mb:.1} MB", k1 = k + 1), (k as f32 + f) / n as f32);
+                                send({ let k1 = k + 1; crate::tf!("Sæki „{name}“ í skyndiminni ({k1}/{n}) – {mb:.1} MB", "Fetching “{name}” to the cache ({k1}/{n}) – {mb:.1} MB") }, (k as f32 + f) / n as f32);
                             })?;
                             path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
                         }
@@ -171,8 +171,8 @@ impl App {
                             let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                             let fname = crate::library::cache_name(&format!("local-{}-{len}", path.display()), &it.name);
                             if std::fs::metadata(dir.join(&fname)).map(|m| m.len()).unwrap_or(0) != len {
-                                send(format!("Afrita „{}“ ({}/{n})", it.name, k + 1), k as f32 / n as f32);
-                                std::fs::copy(&path, dir.join(&fname)).map_err(|e| format!("Gat ekki lesið „{}“: {e}", it.name))?;
+                                send(crate::tf!("Afrita „{}“ ({}/{n})", "Copying “{}” ({}/{n})", it.name, k + 1), k as f32 / n as f32);
+                                std::fs::copy(&path, dir.join(&fname)).map_err(|e| crate::tf!("Gat ekki lesið „{}“: {e}", "Couldn't read “{}”: {e}", it.name))?;
                             }
                             fname
                         }
@@ -180,7 +180,7 @@ impl App {
                     page.push(crate::viewer::PageItem { name: it.name, file_name, kind: it.kind, secs: it.secs });
                 }
                 if page.is_empty() {
-                    return Err("Engar skrár fundust til að sýna.".into());
+                    return Err(crate::i18n::t("Engar skrár fundust til að sýna.", "No files were found to show.").into());
                 }
                 let html = crate::viewer::page_html(&title_for_page(&page), &page);
                 let page_path = dir.join(crate::library::cache_name(&format!("page-{}", page.iter().map(|p| p.file_name.as_str()).collect::<Vec<_>>().join("|")), "forskodun.html"));
@@ -193,7 +193,7 @@ impl App {
                     use std::os::windows::process::CommandExt;
                     cmd.creation_flags(0x0800_0000);
                 }
-                cmd.spawn().map_err(|e| format!("Gat ekki opnað forskoðunargluggann: {e}"))?;
+                cmd.spawn().map_err(|e| crate::tf!("Gat ekki opnað forskoðunargluggann: {e}", "Couldn't open the preview window: {e}"))?;
                 Ok(())
             })();
             let _ = tx.send(Msg::Viewer { job, text: String::new(), frac: 1.0, done: Some(result) });
@@ -204,7 +204,7 @@ impl App {
             if page.len() == 1 {
                 page[0].name.clone()
             } else {
-                format!("{} atriði", page.len())
+                crate::tf!("{} atriði", "{} items", page.len())
             }
         }
         let _ = title;
@@ -235,7 +235,7 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_width(360.0);
-                            ui.label(RichText::new(format!("Forskoðun: {}", j.title)).strong().color(c_text()));
+                            ui.label(RichText::new(crate::tf!("Forskoðun: {}", "Preview: {}", j.title)).strong().color(c_text()));
                             ui.label(RichText::new(&j.text).size(12.5).color(c_muted()));
                             ui.add(egui::ProgressBar::new(j.frac).desired_height(6.0));
                         });

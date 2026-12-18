@@ -147,16 +147,16 @@ fn path_of(url: &str) -> String {
 fn friendly_error(err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(401, _) | ureq::Error::Status(403, _) => {
-            "Rangt lykilorð. Sjálfgefið lykilorð er raðnúmer spilarans.".into()
+            crate::i18n::t("Rangt lykilorð. Sjálfgefið lykilorð er raðnúmer spilarans.", "Wrong password. The default password is the player's serial number.").into()
         }
-        ureq::Error::Status(404, _) => "Spilarinn styður ekki þessa aðgerð.".into(),
-        ureq::Error::Status(code, _) => format!("Spilarinn svaraði með villu ({code})."),
+        ureq::Error::Status(404, _) => crate::i18n::t("Spilarinn styður ekki þessa aðgerð.", "The player doesn't support this.").into(),
+        ureq::Error::Status(code, _) => crate::tf!("Spilarinn svaraði með villu ({code}).", "The player answered with an error ({code})."),
         ureq::Error::Transport(t) => {
             let s = t.to_string();
             if s.contains("timed out") || s.contains("Timeout") {
-                "Spilarinn svarar ekki (tími rann út).".into()
+                crate::i18n::t("Spilarinn svarar ekki (tími rann út).", "The player doesn't answer (timed out).").into()
             } else {
-                "Næ ekki sambandi við spilarann.".into()
+                crate::i18n::t("Næ ekki sambandi við spilarann.", "Can't reach the player.").into()
             }
         }
     }
@@ -179,13 +179,13 @@ pub fn request(method: &str, url: &str, creds: Option<&Credentials>, body: Optio
         Ok(resp) => resp.into_string().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(401, resp)) => {
             let Some(creds) = creds else {
-                return Err("Spilarinn bað um lykilorð.".into());
+                return Err(crate::i18n::t("Spilarinn bað um lykilorð.", "The player asked for a password.").into());
             };
             let challenge = resp
                 .all("www-authenticate")
                 .into_iter()
                 .find_map(parse_challenge)
-                .ok_or_else(|| "Spilarinn sendi óþekkta auðkenningu.".to_string())?;
+                .ok_or_else(|| crate::i18n::t("Spilarinn sendi óþekkta auðkenningu.", "The player sent an unknown authentication.").to_string())?;
             let header = digest_header(&challenge, method, &path_of(url), creds);
             match send(Some(header)) {
                 Ok(resp) => resp.into_string().map_err(|e| e.to_string()),
@@ -200,9 +200,9 @@ pub fn request(method: &str, url: &str, creds: Option<&Credentials>, body: Optio
 pub fn dws(ip: &str, method: &str, route: &str, creds: &Credentials, body: Option<&Value>, timeout_secs: u64) -> Result<Value, String> {
     let url = format!("http://{}/api{}", host(ip, DWS_PORT), route);
     let text = request(method, &url, Some(creds), body, timeout_secs)?;
-    let v: Value = serde_json::from_str(&text).map_err(|_| "Óvænt svar frá spilaranum.".to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| crate::i18n::t("Óvænt svar frá spilaranum.", "Unexpected answer from the player.").to_string())?;
     if let Some(err) = v.pointer("/data/error/message").or_else(|| v.pointer("/error/message")) {
-        return Err(err.as_str().unwrap_or("Villa frá spilaranum").to_string());
+        return Err(err.as_str().unwrap_or(crate::i18n::t("Villa frá spilaranum", "Error from the player")).to_string());
     }
     Ok(v.pointer("/data/result").or_else(|| v.get("result")).cloned().unwrap_or(v))
 }
@@ -211,7 +211,7 @@ pub fn dws(ip: &str, method: &str, route: &str, creds: &Credentials, body: Optio
 pub fn lws_json(ip: &str, route: &str, creds: Option<&Credentials>) -> Result<Value, String> {
     let url = format!("http://{}{}", host(ip, LWS_PORT), route);
     let text = request("GET", &url, creds, None, 4)?;
-    serde_json::from_str(&text).map_err(|_| "Óvænt svar frá spilaranum.".to_string())
+    serde_json::from_str(&text).map_err(|_| crate::i18n::t("Óvænt svar frá spilaranum.", "Unexpected answer from the player.").to_string())
 }
 
 pub fn lws_get(ip: &str, route: &str) -> Result<String, String> {
@@ -247,9 +247,9 @@ pub fn send_udp(ip: &str, text: &str) -> Result<(), String> {
     let _ = sock.set_broadcast(true);
     let addr: SocketAddr = host(ip, UDP_PORT)
         .to_socket_addrs()
-        .map_err(|_| "Ógild IP-tala".to_string())?
+        .map_err(|_| crate::i18n::t("Ógild IP-tala", "Invalid IP address").to_string())?
         .next()
-        .ok_or("Ógild IP-tala")?;
+        .ok_or(crate::i18n::t("Ógild IP-tala", "Invalid IP address"))?;
     sock.send_to(text.as_bytes(), addr).map_err(|e| e.to_string())?;
     Ok(())
 }

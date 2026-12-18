@@ -7,6 +7,7 @@
 
 
 mod app;
+mod i18n;
 mod bsn;
 mod discovery;
 mod library;
