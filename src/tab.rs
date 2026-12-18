@@ -13,6 +13,9 @@ pub fn plugin_dir() -> PathBuf {
 }
 
 pub fn create(ctx: &egui::Context, host: &mut dyn Host) -> Box<dyn Plugin> {
+    // First of all: wait for locks in ReelNotes' parking lot, not in this library's own copy
+    // (two tables of parked threads made the program freeze; see vendor/parking_lot_core).
+    unsafe { parking_lot_core::set_host(host.parking_lot() as *const parking_lot_core::HostParkingLot) };
     let _ = PLUGIN_DIR.set(host.plugin_dir());
     // synidaemi.txt in the plugin data folder (a profile made for pictures): sample mode, with
     // "open" in it the sample presentation opens

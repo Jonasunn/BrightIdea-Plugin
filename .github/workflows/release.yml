@@ -95,3 +95,16 @@ jobs:
           name: BrightIdea plugin ${{ github.ref_name }}
           generate_release_notes: true
           files: dist/**/*.rnplugin
+      # One-click updates in ReelNotes (plugin.json "updates"): the plugin files are also published
+      # in the public repository Jonasunn/BrightIdea-updates (files only, no code). Needs the
+      # repository secret UPDATES_TOKEN (a token allowed to write releases there); skipped without it.
+      - name: Release in the public updates repository
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
+        if: env.GH_TOKEN != ''
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo Jonasunn/BrightIdea-updates >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --repo Jonasunn/BrightIdea-updates \
+              --title "BrightIdea $GITHUB_REF_NAME" \
+              --notes "BrightIdea ${GITHUB_REF_NAME#v}, viðbót fyrir ReelNotes. ReelNotes setur hana upp: Viðbætur › Uppfæra."
+          gh release upload "$GITHUB_REF_NAME" dist/*/*.rnplugin --repo Jonasunn/BrightIdea-updates --clobber

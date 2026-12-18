@@ -1,6 +1,6 @@
 [package]
 name = "brightidea"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 description = "BrightIdea – stjórnun á BrightSign skjáspilurum, sem flipi í ReelNotes"
 publish = false
@@ -21,6 +21,8 @@ path = "src/main.rs"
 # ReelNotes' own UI library and the Plugin / Host traits (same versions as ReelNotes).
 reelnotes-plugin-api = { path = "../../plugin-api" }
 egui = { version = "=0.31.1", default-features = false }
+# its own copy of parking_lot_core forwards to ReelNotes' parking lot (vendor/parking_lot_core)
+parking_lot_core = "=0.9.12"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 mdns-sd = "0.13"
 md-5 = "0.10"
@@ -44,3 +46,9 @@ opt-level = 2
 
 # Its own project (not part of ReelNotes, which is the folder above).
 [workspace]
+
+# One parking lot for the whole program: waiting for a lock goes to ReelNotes' table of parked
+# threads (two tables made the program freeze). A copy of parking_lot_core 0.9.12 (MIT/Apache-2.0)
+# with set_host added.
+[patch.crates-io]
+parking_lot_core = { path = "vendor/parking_lot_core" }

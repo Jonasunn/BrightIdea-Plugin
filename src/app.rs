@@ -525,6 +525,7 @@ impl App {
             view: View::Screens,
             lib: {
                 let mut l = Library::default();
+                l.groups_frac = store.get::<f32>("groups_frac").unwrap_or(0.0);
                 if sample {
                     l.sample = true;
                     l.content = Some(library_ui::sample_content());
@@ -2472,6 +2473,9 @@ impl App {
         self.store.set("bsn_email", &tokens.map(|t| t.email).unwrap_or_default());
         let saved: Vec<Saved> = self.players.iter().filter(|p| !p.demo).map(|p| p.saved()).collect();
         self.store.set("players", &saved);
+        if self.lib.groups_frac > 0.0 {
+            self.store.set("groups_frac", &self.lib.groups_frac);
+        }
         self.store.write();
     }
 }

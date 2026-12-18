@@ -98,6 +98,7 @@ impl App {
     /// The presentations as tiles. `merged`: beside the list of screens, where a tile can be
     /// dragged onto a screen.
     pub(super) fn presentation_list_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, merged: bool) {
+        let mut new_pres = false;
         let n = self.lib.presentations.as_ref().map(|p| p.len()).unwrap_or(0);
         let busy = self.lib.loading_presentations;
         let sub = if merged {
@@ -112,6 +113,11 @@ impl App {
                 if busy {
                     ui.spinner();
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(secondary_btn("+  Ný kynning")).on_hover_text("Ný kynning sem afrit af valinni kynningu (eða þeirri fyrstu): skiptu svo um myndir á tímalínunni").clicked() {
+                        new_pres = true;
+                    }
+                });
             });
             ui.label(RichText::new(&sub).small().color(c_muted()));
             ui.add_space(4.0);
@@ -121,6 +127,8 @@ impl App {
         let Some(list) = self.lib.presentations.clone() else { return };
         let mut open_pres = None;
         let mut play_pres = None;
+        let mut ask_copy: Option<Presentation> = None;
+        let mut ask_delete: Option<Presentation> = None;
         let h = if merged { (ui.available_height() - 60.0).max(200.0) } else { (ctx.screen_rect().height() - 300.0).max(380.0) };
         let min_tile = if merged { 175.0 } else { 250.0 };
         card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
@@ -177,6 +185,20 @@ impl App {
                                     if pic.double_clicked() {
                                         open_pres = Some(p.clone());
                                     }
+                                    pic.context_menu(|ui| {
+                                        if ui.button("Opna").clicked() {
+                                            open_pres = Some(p.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Afrita sem nýja kynningu…").clicked() {
+                                            ask_copy = Some(p.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button(RichText::new("Eyða kynningunni…").color(c_red())).clicked() {
+                                            ask_delete = Some(p.clone());
+                                            ui.close_menu();
+                                        }
+                                    });
                                     ui.add_space(8.0);
                                     ui.add(egui::Label::new(RichText::new(&p.name).size(15.5).strong().color(c_text())).truncate());
                                     let sub = format!(
@@ -215,6 +237,19 @@ impl App {
                 }
             });
         });
+        if new_pres {
+            let from = self.lib.pres_selected.and_then(|k| list.get(k)).or(list.first()).cloned();
+            match from {
+                Some(p) => self.ask_copy_presentation(&p),
+                None => self.toast("Búðu fyrstu kynninguna til í BA connected eða á bsn.cloud; eftir það má gera nýjar hér sem afrit.", ToastKind::Info),
+            }
+        }
+        if let Some(p) = ask_copy {
+            self.ask_copy_presentation(&p);
+        }
+        if let Some(p) = ask_delete {
+            self.ask_delete_presentation(&p);
+        }
         if let Some(p) = open_pres {
             self.open_presentation(ctx, p.id, p.name);
         }

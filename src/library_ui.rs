@@ -45,6 +45,8 @@ pub(super) enum LibMsg {
     PlayerDetail { id: String, result: Result<PresentationDetail, String> },
     /// A screen was moved to another group (by serial number).
     Moved { serial: String, group_id: String, group_name: String, name: String, result: Result<(), String>, from: Option<String> },
+    /// A group or presentation made or deleted (texts for success and failure; what to read again).
+    Changed { ok: String, fail: String, result: Result<(), String>, groups: bool, presentations: bool },
 }
 
 /// The preview player for one presentation.
@@ -147,6 +149,13 @@ pub(super) enum Confirm {
 
 #[derive(Default)]
 pub(super) struct Library {
+    /// "Nýr hópur" / "Ný kynning": the name being typed.
+    pub(super) name_dialog: Option<NameDialog>,
+    /// "Eyða hópnum…" / "Eyða kynningunni…": waiting for a yes.
+    pub(super) delete_ask: Option<DeleteAsk>,
+    /// Share of the screens column the screen groups take (the line under them is dragged to
+    /// move it; 0 = not chosen yet).
+    pub(super) groups_frac: f32,
     pub(super) content: Option<Vec<ContentItem>>,
     presentations: Option<Vec<Presentation>>,
     pub(super) groups: Option<Vec<Group>>,
@@ -631,6 +640,19 @@ impl App {
                     }
                 }
             }
+            LibMsg::Changed { ok, fail, result, groups, presentations } => match result {
+                Ok(()) => {
+                    self.toast(ok, ToastKind::Ok);
+                    if groups {
+                        self.lib.groups = None;
+                    }
+                    if presentations {
+                        self.lib.presentations = None;
+                    }
+                    self.load_library(ctx, View::Presentations);
+                }
+                Err(e) => self.toast(format!("{fail}: {e}"), ToastKind::Error),
+            },
             LibMsg::Moved { serial, group_id, group_name, name, result, from } => match result {
                 Ok(()) => {
                     if let Some(from) = from.filter(|f| !f.is_empty()) {
@@ -737,9 +759,10 @@ impl App {
     /// Skjáir og kynningar: the presentation tiles beside the list of screens.
     pub(super) fn screen_tiles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         if self.lib.sample {
-            let groups_h = (ui.available_height() * 0.36).clamp(130.0, 360.0);
+            let total = ui.available_height();
+            let groups_h = self.groups_height(total);
             self.group_tiles(ctx, ui, groups_h);
-            ui.add_space(8.0);
+            self.groups_split(ui, total);
             self.presentation_list_view(ctx, ui, true);
             return;
         }
@@ -775,10 +798,38 @@ impl App {
         }
         // The screen groups on top (drop screens and presentations on them), the
         // presentations below.
-        let groups_h = (ui.available_height() * 0.36).clamp(130.0, 360.0);
+        let total = ui.available_height();
+        let groups_h = self.groups_height(total);
         self.group_tiles(ctx, ui, groups_h);
-        ui.add_space(8.0);
+        self.groups_split(ui, total);
         self.presentation_list_view(ctx, ui, true);
+    }
+
+    /// Height of the screen groups above the presentations (the person moves the split).
+    fn groups_height(&self, total: f32) -> f32 {
+        let frac = if self.lib.groups_frac > 0.0 { self.lib.groups_frac } else { 0.36 };
+        (total * frac).clamp(90.0, (total - 140.0).max(90.0))
+    }
+
+    /// The line between the screen groups and the presentations: drag it up or down.
+    fn groups_split(&mut self, ui: &mut egui::Ui, total: f32) {
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::drag());
+        let resp = resp.on_hover_text("Dragðu til að færa skilin milli skjáhópa og kynninga");
+        let hot = resp.hovered() || resp.dragged();
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        let c = r.center();
+        let col = if hot { c_accent() } else { c_border() };
+        ui.painter().line_segment([egui::pos2(c.x - 28.0, c.y), egui::pos2(c.x + 28.0, c.y)], Stroke::new(if hot { 3.0 } else { 2.0 }, col));
+        if resp.dragged() && total > 0.0 {
+            let h = self.groups_height(total) + resp.drag_delta().y;
+            self.lib.groups_frac = (h / total).clamp(0.08, 0.92);
+        }
+        if resp.drag_stopped() {
+            // remembered at once (and the next time ReelNotes opens)
+            self.save_store();
+        }
     }
 
     /// Whether screen `p` is in group `g` (sample screens are in the first sample group).
@@ -839,16 +890,21 @@ impl App {
             .collect();
         let chosen_screen = self.selected;
         let mut pick_screen: Option<usize> = None;
+        let mut new_group = false;
+        let mut ask_delete: Option<usize> = None;
         card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Skjáahópar").size(15.0).color(Color32::WHITE));
                 ui.label(RichText::new(format!("{}", groups.len())).small().color(c_muted()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(secondary_btn("+  Nýr hópur")).on_hover_text("Búa til nýjan skjáhóp").clicked() {
+                        new_group = true;
+                    }
                     ui.add(egui::TextEdit::singleline(&mut self.lib.group_filter).hint_text("🔍 Leita að hópi").desired_width(170.0));
                 });
             });
-            ui.label(RichText::new("Hver skjár er takki á flís síns hóps: dragðu hann á annan hóp til að færa hann þangað. Dragðu kynningu á hóp til að spila hana á öllum skjám hópsins. Tvísmelltu á heiti hóps til að sjá tímaáætlun hans.").small().color(c_muted()));
+            ui.label(RichText::new("Hver skjár er takki á flís síns hóps: dragðu hann á annan hóp til að færa hann þangað. Dragðu kynningu á hóp til að spila hana á öllum skjám hópsins. Tvísmelltu á heiti hóps til að sjá tímaáætlun hans, hægrismelltu til að eyða honum.").small().color(c_muted()));
             ui.add_space(4.0);
             let f = self.lib.group_filter.to_lowercase();
             let released = ctx.input(|i| i.pointer.any_released());
@@ -890,6 +946,16 @@ impl App {
                                     if head.double_clicked() {
                                         open = Some(gi);
                                     }
+                                    head.context_menu(|ui| {
+                                        if ui.button("Sjá tímaáætlun hópsins").clicked() {
+                                            open = Some(gi);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button(RichText::new("Eyða hópnum…").color(c_red())).clicked() {
+                                            ask_delete = Some(gi);
+                                            ui.close_menu();
+                                        }
+                                    });
                                     match &now {
                                         Some(n) => ui.add(egui::Label::new(RichText::new(format!("▶ {n}")).size(12.0).color(c_green())).truncate()),
                                         None => ui.label(RichText::new("Ekkert á dagskrá núna").size(12.0).color(c_muted())),
@@ -958,6 +1024,13 @@ impl App {
                 }
             });
         });
+        if new_group {
+            self.ask_new_group();
+        }
+        if let Some(gi) = ask_delete {
+            let screens = members.get(gi).map(|m| m.len()).unwrap_or(0).max(groups[gi].devices as usize);
+            self.ask_delete_group(&groups[gi], screens);
+        }
         if let Some(pi) = pick_screen {
             self.selected = Some(pi);
             if self.players.get(pi).is_some_and(|p| p.display.is_none() && !p.loading_display) {
@@ -1522,6 +1595,7 @@ impl App {
     }
 
     pub(super) fn library_dialogs(&mut self, ctx: &egui::Context) {
+        self.manage_dialogs(ctx);
         self.presentation_dialogs(ctx);
         // "Play on a group"
         if let Some(k) = self.lib.play_dialog {
@@ -1694,6 +1768,220 @@ impl App {
                     }
                 }
             },
+        }
+    }
+}
+
+// ---------- new and deleted screen groups and presentations ----------
+
+/// What "Nýr hópur" / "Ný kynning" makes.
+#[derive(Clone)]
+pub(super) enum NameKind {
+    Group,
+    /// A new presentation as a copy of this one (its id and name).
+    Copy { from_id: String, from_name: String },
+}
+
+pub(super) struct NameDialog {
+    kind: NameKind,
+    name: String,
+}
+
+/// What "Eyða…" deletes, once the person says yes.
+#[derive(Clone)]
+pub(super) enum DeleteAsk {
+    Group { id: String, name: String, screens: usize },
+    Presentation { id: String, name: String },
+}
+
+impl App {
+    /// "+ Nýr hópur".
+    pub(super) fn ask_new_group(&mut self) {
+        self.lib.name_dialog = Some(NameDialog { kind: NameKind::Group, name: String::new() });
+    }
+
+    /// "+ Ný kynning" / "Afrita sem nýja kynningu…": a copy of `from` under a new name.
+    pub(super) fn ask_copy_presentation(&mut self, from: &Presentation) {
+        self.lib.name_dialog = Some(NameDialog { kind: NameKind::Copy { from_id: from.id.clone(), from_name: from.name.clone() }, name: format!("{} – afrit", from.name) });
+    }
+
+    pub(super) fn ask_delete_group(&mut self, g: &Group, screens: usize) {
+        self.lib.delete_ask = Some(DeleteAsk::Group { id: g.id.clone(), name: g.name.clone(), screens });
+    }
+
+    pub(super) fn ask_delete_presentation(&mut self, p: &Presentation) {
+        self.lib.delete_ask = Some(DeleteAsk::Presentation { id: p.id.clone(), name: p.name.clone() });
+    }
+
+    /// Makes the group / the copy (in the account, or in the sample when trying it out).
+    fn make_named(&mut self, ctx: &egui::Context, kind: NameKind, name: String) {
+        let name = name.trim().to_string();
+        if self.lib.sample {
+            match kind {
+                NameKind::Group => {
+                    let id = format!("s{}", rand::random::<u32>());
+                    if let Some(gs) = self.lib.groups.as_mut() {
+                        gs.push(Group { id: id.clone(), name: name.clone(), devices: 0, entity: serde_json::json!({ "id": id, "name": name, "devicesCount": 0, "schedule": [] }) });
+                    }
+                    self.toast(format!("Hópurinn „{name}“ er kominn (sýnidæmi)."), ToastKind::Ok);
+                }
+                NameKind::Copy { from_id, .. } => {
+                    if let Some(ps) = self.lib.presentations.as_mut() {
+                        if let Some(mut p) = ps.iter().find(|p| p.id == from_id).cloned() {
+                            p.id = format!("s{}", rand::random::<u32>());
+                            p.name = name.clone();
+                            ps.push(p);
+                        }
+                    }
+                    self.toast(format!("Kynningin „{name}“ er komin (sýnidæmi)."), ToastKind::Ok);
+                }
+            }
+            return;
+        }
+        match kind {
+            NameKind::Group => {
+                self.toast(format!("Bý til hópinn „{name}“…"), ToastKind::Info);
+                let (ok, fail) = (format!("Hópurinn „{name}“ er kominn. Dragðu skjái á hann."), format!("Gat ekki búið til hópinn „{name}“"));
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::create_group(&t, &name).map(|_| ()), groups: true, presentations: false },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+            NameKind::Copy { from_id, from_name } => {
+                self.toast(format!("Bý til kynninguna „{name}“ úr „{from_name}“…"), ToastKind::Info);
+                let (ok, fail) = (format!("Kynningin „{name}“ er komin. Opnaðu hana til að skipta um myndir."), format!("Gat ekki búið til kynninguna „{name}“"));
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::copy_presentation(&t, &from_id, &name), groups: false, presentations: true },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+        }
+    }
+
+    /// Deletes the group / presentation (in the account, or in the sample).
+    fn delete_asked(&mut self, ctx: &egui::Context, ask: DeleteAsk) {
+        if self.lib.sample {
+            match ask {
+                DeleteAsk::Group { id, name, .. } => {
+                    if let Some(gs) = self.lib.groups.as_mut() {
+                        gs.retain(|g| g.id != id);
+                    }
+                    self.toast(format!("Hópnum „{name}“ var eytt (sýnidæmi)."), ToastKind::Ok);
+                }
+                DeleteAsk::Presentation { id, name } => {
+                    if let Some(ps) = self.lib.presentations.as_mut() {
+                        ps.retain(|p| p.id != id);
+                    }
+                    self.lib.pres_selected = None;
+                    self.toast(format!("Kynningunni „{name}“ var eytt (sýnidæmi)."), ToastKind::Ok);
+                }
+            }
+            return;
+        }
+        match ask {
+            DeleteAsk::Group { id, name, .. } => {
+                let (ok, fail) = (format!("Hópnum „{name}“ var eytt."), format!("Gat ekki eytt hópnum „{name}“"));
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::delete_group(&t, &id), groups: true, presentations: false },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+            DeleteAsk::Presentation { id, name } => {
+                self.lib.pres_selected = None;
+                let (ok, fail) = (format!("Kynningunni „{name}“ var eytt. Skrárnar hennar eru áfram í efnissafninu."), format!("Gat ekki eytt kynningunni „{name}“"));
+                let fail2 = fail.clone();
+                self.lib_spawn(
+                    ctx,
+                    move |t| LibMsg::Changed { ok, fail, result: library::delete_presentation(&t, &id), groups: false, presentations: true },
+                    move |e| LibMsg::Changed { ok: String::new(), fail: fail2, result: Err(e), groups: false, presentations: false },
+                );
+            }
+        }
+    }
+
+    /// The name box and the "are you sure?" box.
+    pub(super) fn manage_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(d) = self.lib.name_dialog.as_mut() {
+            let (title, hint, button) = match &d.kind {
+                NameKind::Group => ("Nýr skjáhópur".to_string(), "Hópurinn fær enga skjái fyrst: dragðu skjái á hann á eftir.".to_string(), "Búa til hóp"),
+                NameKind::Copy { from_name, .. } => ("Ný kynning".to_string(), format!("Afrit af „{from_name}“ með sömu myndum og tímum. Opnaðu hana svo og skiptu um myndir á tímalínunni."), "Búa til kynningu"),
+            };
+            let mut make = false;
+            let mut close = false;
+            modal(ctx, "bi-name", |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(&title).size(20.0).strong().color(c_text()));
+                ui.add_space(4.0);
+                ui.label(RichText::new(&hint).color(c_muted()));
+                ui.add_space(10.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Nafn").desired_width(400.0));
+                if !r.has_focus() && d.name.is_empty() {
+                    r.request_focus();
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    make = true;
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!d.name.trim().is_empty(), primary_btn(button)).clicked() {
+                        make = true;
+                    }
+                    if ui.add(secondary_btn("Hætta við")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                });
+            });
+            if make && !d.name.trim().is_empty() {
+                let (kind, name) = (d.kind.clone(), d.name.clone());
+                self.lib.name_dialog = None;
+                self.make_named(ctx, kind, name);
+            } else if close {
+                self.lib.name_dialog = None;
+            }
+        }
+        if let Some(ask) = self.lib.delete_ask.clone() {
+            let (title, text, blocked) = match &ask {
+                DeleteAsk::Group { name, screens, .. } if *screens > 0 => (
+                    format!("Eyða hópnum „{name}“?"),
+                    format!("Í hópnum eru {screens} skjáir. Dragðu þá fyrst á annan hóp; BrightSign leyfir ekki að eyða hópi með skjám."),
+                    true,
+                ),
+                DeleteAsk::Group { name, .. } => (format!("Eyða hópnum „{name}“?"), "Hópurinn og tímaáætlun hans hverfa úr BrightSign aðganginum.".to_string(), false),
+                DeleteAsk::Presentation { name, .. } => (
+                    format!("Eyða kynningunni „{name}“?"),
+                    "Kynningin hverfur úr BrightSign aðganginum. Myndirnar og myndböndin hennar eru áfram í efnissafninu. Skjáhópar sem spila hana þurfa aðra kynningu.".to_string(),
+                    false,
+                ),
+            };
+            let mut yes = false;
+            let mut close = false;
+            modal(ctx, "bi-delete", |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(&title).size(20.0).strong().color(c_text()));
+                ui.add_space(6.0);
+                ui.label(RichText::new(&text).color(c_muted()));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if !blocked && ui.add(danger_btn("Eyða")).clicked() {
+                        yes = true;
+                    }
+                    if ui.add(secondary_btn(if blocked { "Í lagi" } else { "Hætta við" })).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                });
+            });
+            if yes {
+                self.lib.delete_ask = None;
+                self.delete_asked(ctx, ask);
+            } else if close {
+                self.lib.delete_ask = None;
+            }
         }
     }
 }

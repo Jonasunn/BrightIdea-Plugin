@@ -9,6 +9,7 @@
     "windows": "brightidea.dll",
     "macos": "libbrightidea.dylib"
   },
+  "updates": "Jonasunn/BrightIdea-updates",
   "tab": true,
   "actions": [
     {

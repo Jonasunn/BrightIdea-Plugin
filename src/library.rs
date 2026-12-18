@@ -1244,6 +1244,11 @@ pub fn replace_files(t: &Tokens, detail: &PresentationDetail, swaps: &[(PresFile
 /// Publishes a presentation again with a changed project and autoplay file (both sent as new
 /// files), its `files` list and, when given, a new `autorunPlugins` list.
 fn publish(t: &Tokens, e: &Value, project: Value, autoplay: Value, files: Vec<Value>, autorun_plugins: Option<Value>) -> Result<(), String> {
+    publish_as(t, e, project, autoplay, files, autorun_plugins, false)
+}
+
+/// `publish`, or (`new`) the same sent as a new presentation (POST, no id).
+fn publish_as(t: &Tokens, e: &Value, project: Value, autoplay: Value, files: Vec<Value>, autorun_plugins: Option<Value>, new: bool) -> Result<(), String> {
     let name = s(e, "name");
     let id = s(e, "id");
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -1277,6 +1282,10 @@ fn publish(t: &Tokens, e: &Value, project: Value, autoplay: Value, files: Vec<Va
     }
     if let Some(p) = autorun_plugins {
         item["autorunPlugins"] = p;
+    }
+    if new {
+        item["id"] = Value::Null;
+        return bsn::api(t, "POST", "Presentations/", Some(item)).map(|_| ());
     }
     bsn::api(t, "PUT", &format!("Presentations/{}/", bsn::encode(&id)), Some(item)).map(|_| ())
 }
@@ -1782,4 +1791,69 @@ mod tests {
         assert_eq!(media_type("b.mp4"), "Video");
         assert_eq!(media_type("c.xyz"), "Auto");
     }
+}
+
+// ---------- new and deleted screen groups and presentations ----------
+
+/// Creates a screen group (POST Groups/Regular/). First with only its name; if BSN.cloud wants
+/// more, with the shape of an existing group (its settings, no screens and an empty schedule).
+pub fn create_group(t: &Tokens, name: &str) -> Result<Group, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Hópurinn þarf nafn.".into());
+    }
+    let first = bsn::api(t, "POST", "Groups/Regular/", Some(json!({ "name": name, "description": "" })));
+    let made = match first {
+        Ok(v) => v,
+        Err(e) => {
+            // a template: an existing group without what makes it that group
+            let list = list_all(t, "Groups/Regular/").map_err(|_| e.clone())?;
+            let Some(id) = list.first().map(|g| s(g, "id")) else { return Err(e) };
+            let mut body = bsn::api(t, "GET", &format!("Groups/Regular/{}/", bsn::encode(&id)), None).map_err(|_| e.clone())?;
+            if let Some(o) = body.as_object_mut() {
+                for k in ["id", "creationDate", "lastModifiedDate", "devicesCount", "lastModifiedBy", "creator"] {
+                    o.remove(k);
+                }
+                o.insert("name".into(), Value::from(name));
+                o.insert("description".into(), Value::from(""));
+                o.insert("schedule".into(), Value::Array(Vec::new()));
+            }
+            bsn::api(t, "POST", "Groups/Regular/", Some(body))?
+        }
+    };
+    // the answer is the new group (or empty): read it whole by its name when needed
+    if !s(&made, "id").is_empty() {
+        return Ok(group_from(made));
+    }
+    groups(t)?.into_iter().find(|g| g.name == name).ok_or_else(|| "BSN.cloud bjó hópinn til en hann fannst ekki á eftir.".to_string())
+}
+
+/// Deletes a screen group (DELETE Groups/Regular/<id>/). BSN.cloud refuses a group that still
+/// has screens: they are moved to another group first.
+pub fn delete_group(t: &Tokens, id: &str) -> Result<(), String> {
+    bsn::api(t, "DELETE", &format!("Groups/Regular/{}/", bsn::encode(id)), None).map(|_| ())
+}
+
+/// Deletes a presentation (DELETE Presentations/<id>/). Its files stay in the content library.
+pub fn delete_presentation(t: &Tokens, id: &str) -> Result<(), String> {
+    bsn::api(t, "DELETE", &format!("Presentations/{}/", bsn::encode(id)), None).map(|_| ())
+}
+
+/// A new presentation as a copy of an existing one with another name: the same files, project and
+/// autoplay file (POST Presentations/ the way publishing sends a presentation, without an id).
+pub fn copy_presentation(t: &Tokens, from_id: &str, new_name: &str) -> Result<(), String> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err("Kynningin þarf nafn.".into());
+    }
+    let e = bsn::api(t, "GET", &format!("Presentations/{}/", bsn::encode(from_id)), None)?;
+    let project = stored_json(e.get("projectFile"), "verkefnisskrá (bpfx)")?;
+    let autoplay = stored_json(e.get("autoplayFile"), "spilunarskrá (autoplay)")?;
+    let files = e.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+    let mut copy = e.clone();
+    if let Some(o) = copy.as_object_mut() {
+        o.insert("id".into(), Value::Null);
+        o.insert("name".into(), Value::from(new_name));
+    }
+    publish_as(t, &copy, project, autoplay, files, None, true)
 }
