@@ -349,6 +349,13 @@ pub(super) fn sample_plan() -> (Vec<Presentation>, Vec<Group>) {
 
 impl Library {
     /// A presentation is open for editing.
+    /// The open presentation's video clip `clip` is `secs` long (known once the file is fetched).
+    pub(super) fn set_video_length(&mut self, clip: usize, secs: f64) {
+        if let Some(o) = self.open.as_mut() {
+            o.tl.set_video_length(clip, secs);
+        }
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.open.is_some()
     }
@@ -1034,9 +1041,9 @@ impl App {
                             let hint = if pres_drag.is_some() { crate::i18n::t("Slepptu: spila á öllum skjám hópsins", "Drop: play on all the group's screens") } else { crate::i18n::t("Slepptu: færa skjáinn í þennan hóp", "Drop: move the screen into this group") };
                             p.text(r.center_bottom() - Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(11.5), Color32::WHITE);
                             if released {
-                                if let Some(pr) = egui::DragAndDrop::take_payload::<Presentation>(ctx) {
+                                if let Some(pr) = crate::app::take_drag::<Presentation>(ctx) {
                                     play = Some(((*pr).clone(), gi));
-                                } else if let Some(s) = egui::DragAndDrop::take_payload::<ScreenDrag>(ctx) {
+                                } else if let Some(s) = crate::app::take_drag::<ScreenDrag>(ctx) {
                                     move_to = Some((s.0, gi));
                                 }
                             }

@@ -374,7 +374,7 @@ impl App {
                 p.line_segment([egui::pos2(x, area.top()), egui::pos2(x, area.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(0x5A, 0xA9, 0xE6)));
                 p.text(egui::pos2(x + 6.0, area.bottom() - 10.0), egui::Align2::LEFT_CENTER, crate::tf!("„{}“ frá {}", "“{}” from {}", pr.name, hm(m)), egui::FontId::proportional(11.5), Color32::WHITE);
                 if ctx.input(|i| i.pointer.any_released()) {
-                    if let Some(pr) = egui::DragAndDrop::take_payload::<Presentation>(ctx) {
+                    if let Some(pr) = crate::app::take_drag::<Presentation>(ctx) {
                         *add = Some(((*pr).clone(), m, 180.min(1440 - m)));
                     }
                 }

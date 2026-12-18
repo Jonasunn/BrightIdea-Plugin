@@ -2998,10 +2998,15 @@ fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// timeline.rs while it draws; tab_ui then downloads it once and has ReelNotes play it there).
 #[derive(Clone)]
 pub(crate) struct VideoSlot {
+    /// The player's screen (the picture goes here; no controls: the timeline drives it).
     pub rect: egui::Rect,
     pub id: String,
     pub url: String,
     pub name: String,
+    /// Which clip on the timeline, the white line's place in it (seconds) and whether it plays.
+    pub clip: usize,
+    pub offset: f64,
+    pub playing: bool,
 }
 
 /// A BSN.cloud video being fetched into the cache (percent), there, or not to be had.
@@ -3054,8 +3059,10 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot.rect).layout(Layout::top_down(Align::Center)));
         match now {
             VideoFile::Ready(path) => {
-                child.painter().rect_filled(slot.rect, CornerRadius::ZERO, c_card());
-                host.video(&mut child, "bi-timeline", &path);
+                // the picture at the timeline's white line, playing while the timeline plays
+                if let Some(len) = host.video_frame(&mut child, "bi-timeline", &path, slot.rect, slot.offset, slot.playing) {
+                    self.lib.set_video_length(slot.clip, len);
+                }
             }
             VideoFile::Loading(pct) => {
                 let text = crate::tf!("Sæki myndbandið til að spila það… {pct} %", "Fetching the video to play it… {pct} %");
@@ -3071,6 +3078,17 @@ impl App {
                 p.text(r.left_center() + Vec2::new(10.0, 0.0), egui::Align2::LEFT_CENTER, crate::tf!("Gat ekki sótt myndbandið: {e}", "Couldn't fetch the video: {e}"), egui::FontId::proportional(12.0), c_red());
             }
         }
+    }
+}
+
+/// Takes what is being dragged, but only when it is a `T`. egui 0.31's own take_payload throws
+/// the dragged thing away when it is of another kind, so asking "is it a presentation?" before
+/// "is it a screen?" lost the screen and dropping screens on groups did nothing.
+pub(crate) fn take_drag<T: std::any::Any + Send + Sync>(ctx: &egui::Context) -> Option<Arc<T>> {
+    if egui::DragAndDrop::has_payload_of_type::<T>(ctx) {
+        egui::DragAndDrop::take_payload::<T>(ctx)
+    } else {
+        None
     }
 }
 

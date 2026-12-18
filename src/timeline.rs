@@ -96,6 +96,20 @@ impl Default for Timeline {
 }
 
 impl Timeline {
+    /// A video that plays to its end gets its real length on the timeline once it is known
+    /// (it was a guess until the file was fetched). Not a change to save: the saved copy gets it too.
+    pub(super) fn set_video_length(&mut self, idx: usize, secs: f64) {
+        let Some(c) = self.clips.get_mut(idx) else { return };
+        if c.timed || c.kind != "Video" || secs <= 0.0 || (c.secs - secs).abs() < 0.05 {
+            return;
+        }
+        c.secs = secs;
+        let (state, id) = (c.state.clone(), c.item.id.clone());
+        for o in self.orig.iter_mut().filter(|o| o.state == state && o.item.id == id && !o.timed) {
+            o.secs = secs;
+        }
+    }
+
     /// A fresh timeline that keeps the zoom of an earlier one (opening again after saving).
     pub(super) fn keep_view(old: &Timeline) -> Timeline {
         Timeline { zoom: old.zoom, scroll_x: old.scroll_x, ..Timeline::default() }
@@ -870,7 +884,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
                 lp.rect_stroke(r, 4.0, Stroke::new(2.5_f32, Color32::WHITE), egui::StrokeKind::Inside);
                 lp.text(r.center_bottom() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, crate::i18n::t("Setja í staðinn", "Put in its place"), egui::FontId::proportional(11.0), Color32::WHITE);
                 if released {
-                    if let Some(c) = egui::DragAndDrop::take_payload::<ContentItem>(&ctx) {
+                    if let Some(c) = crate::app::take_drag::<ContentItem>(&ctx) {
                         tl.replace(i, (*c).clone());
                         tl.selected = Some(i);
                     }
@@ -881,7 +895,7 @@ fn timeline_tracks(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::Im
                 let x = x_of(tl.start_of(at));
                 lp.line_segment([egui::pos2(x, row.top() - 6.0), egui::pos2(x, row.bottom() + 6.0)], Stroke::new(2.0_f32, Color32::from_rgb(0x5A, 0xA9, 0xE6)));
                 if released {
-                    if let Some(c) = egui::DragAndDrop::take_payload::<ContentItem>(&ctx) {
+                    if let Some(c) = crate::app::take_drag::<ContentItem>(&ctx) {
                         if c.is_folder || !matches!(c.media.as_str(), "Image" | "Video") {
                             todo.push(Do::Toast(crate::tf!("„{}“ getur ekki farið á tímalínuna; aðeins myndir og myndbönd.", "“{}” can't go on the timeline; only pictures and videos.", c.name)));
                         } else {
@@ -1089,7 +1103,21 @@ fn player_pane(tl: &mut Timeline, ui: &mut egui::Ui, images: &mut images::ImageC
                 p.text(screen.left_top() + Vec2::new(10.0, 10.0), egui::Align2::LEFT_TOP, crate::i18n::t("▶ Myndband – spilast til enda", "▶ Video – plays to the end"), egui::FontId::proportional(12.0), Color32::WHITE);
                 // the real video: fetched once and played by ReelNotes here (app.rs timeline_video)
                 if c.kind == "Video" && !c.item.file_url.is_empty() {
-                    crate::app::set_video_slot(ui.ctx(), Some(crate::app::VideoSlot { rect: pic, id: c.item.id.clone(), url: c.item.file_url.clone(), name: c.item.name.clone() }));
+                    // the timeline below drives it: where its white line is in this clip, and
+                    // whether it is playing
+                    let i = cur.unwrap_or(0);
+                    crate::app::set_video_slot(
+                        ui.ctx(),
+                        Some(crate::app::VideoSlot {
+                            rect: screen,
+                            id: c.item.id.clone(),
+                            url: c.item.file_url.clone(),
+                            name: c.item.name.clone(),
+                            clip: i,
+                            offset: (tl.playhead - tl.start_of(i)).max(0.0),
+                            playing: tl.playing,
+                        }),
+                    );
                 }
             }
         }
