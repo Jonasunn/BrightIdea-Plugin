@@ -266,12 +266,19 @@ pub fn logout(t: &Tokens) {
 }
 
 pub fn api(t: &Tokens, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    // a JSON Patch (a list of operations) must say so, or BSN.cloud answers 415
+    let kind = if method == "PATCH" && body.as_ref().map(|b| b.is_array()).unwrap_or(false) { "application/json-patch+json" } else { "application/json" };
+    api_as(t, method, path, body, kind)
+}
+
+/// `api` with a chosen Content-Type for the body.
+pub fn api_as(t: &Tokens, method: &str, path: &str, body: Option<Value>, content_type: &str) -> Result<Value, String> {
     let req = agent()
         .request(method, &format!("{API_URL}{path}"))
         .set("Authorization", &format!("Bearer {}", t.access))
         .set("Accept", "application/json");
     let resp = match body {
-        Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()),
+        Some(b) => req.set("Content-Type", content_type).send_string(&b.to_string()),
         None => req.call(),
     };
     match resp {
@@ -341,8 +348,27 @@ fn s(v: &Value, path: &str) -> String {
 /// patch `[{ "op": "replace", "path": "/settings/group/id", "value": <group id> }]`.
 pub fn move_device_to_group(t: &Tokens, device_id: &str, group_id: &str) -> Result<(), String> {
     let value = group_id.parse::<i64>().map(Value::from).unwrap_or_else(|_| Value::from(group_id));
-    let body = json!([{ "op": "replace", "path": "/settings/group/id", "value": value }]);
-    api(t, "PATCH", &format!("Devices/{}/", encode(device_id)), Some(body)).map(|_| ())
+    let path = format!("Devices/{}/", encode(device_id));
+    let body = json!([{ "op": "replace", "path": "/settings/group/id", "value": value.clone() }]);
+    match api(t, "PATCH", &path, Some(body)) {
+        Ok(_) => Ok(()),
+        Err(first) => {
+            // if BSN.cloud won't take the patch: the device whole, with its new group (PUT)
+            let mut device = api(t, "GET", &path, None).map_err(|_| first.clone())?;
+            let Some(settings) = device.get_mut("settings").and_then(|s| s.as_object_mut()) else { return Err(first) };
+            match settings.get_mut("group").and_then(|g| g.as_object_mut()) {
+                Some(g) => {
+                    g.insert("id".into(), value);
+                    // the old group's name would contradict the new id
+                    g.remove("name");
+                }
+                None => {
+                    settings.insert("group".into(), json!({ "id": value }));
+                }
+            }
+            api(t, "PUT", &path, Some(device)).map(|_| ()).map_err(|second| format!("{first} / {second}"))
+        }
+    }
 }
 
 /// The id of the device with this serial number (when the account's device list wasn't kept).
