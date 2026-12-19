@@ -265,6 +265,11 @@ impl Player {
         }
     }
 
+    /// Key for remembering how this screen's snapshot is turned.
+    fn turn_key(&self) -> String {
+        if self.serial.is_empty() { self.ip.clone() } else { self.serial.clone() }
+    }
+
     fn saved(&self) -> Saved {
         Saved {
             ip: self.ip.clone(),
@@ -324,6 +329,7 @@ enum Action {
     OpenAdd,
     AddDemo,
     PreviewSnapshot(usize),
+    TurnSnapshot(usize),
     /// Turn the picture on the screen upside down (or back).
     Rotate(usize),
     /// A presentation dropped on a screen: make it play there.
@@ -464,6 +470,9 @@ pub struct App {
     lib: Library,
     images: ImageCache,
     viewer_jobs: Vec<Option<ViewerJob>>,
+    /// How many quarter turns (clockwise) each screen's snapshot is shown turned, by serial
+    /// (or IP). Only the picture here turns; the screen itself is not touched.
+    snapshot_turns: std::collections::HashMap<String, u8>,
     /// ReelNotes' UI (for work started outside a frame, e.g. a right-click upload).
     ctx: egui::Context,
     /// The settings file.
@@ -510,7 +519,13 @@ impl App {
                 }
             }
         } else {
-            players.push(Player::demo());
+            let mut demo = Player::demo();
+            // "snap": the sample screen shows a snapshot, turned a quarter (for pictures)
+            if sample_mode.as_deref() == Some("snap") {
+                demo.snapshot = Some(ctx.load_texture("snap-sample", demo_picture(), egui::TextureOptions::LINEAR));
+                demo.snapshot_info = crate::i18n::t("Sýnimynd", "Sample picture").to_string();
+            }
+            players.push(demo);
         }
         // A sign-in kept from last time (sealed with the Windows user's key; see secret.rs).
         let mut restored = None;
@@ -524,6 +539,11 @@ impl App {
         App {
             images: ImageCache::default(),
             viewer_jobs: Vec::new(),
+            snapshot_turns: if sample_mode.as_deref() == Some("snap") {
+                [("DEMO00001".to_string(), 1u8)].into_iter().collect()
+            } else if sample {
+                Default::default()
+            } else { store.get("snapshot_turns").unwrap_or_default() },
             view: View::Screens,
             lib: {
                 let mut l = Library::default();
@@ -946,11 +966,22 @@ impl App {
             Action::AssignPresentation(i, pres) => self.assign_to_screen(ctx, i, pres),
             Action::PreviewSnapshot(i) => {
                 let p = &self.players[i];
-                if let Some(bytes) = p.snapshot_bytes.clone() {
+                let turns = self.snapshot_turns.get(&p.turn_key()).copied().unwrap_or(0);
+                if let Some(bytes) = p.snapshot_bytes.clone().map(|b| turned_picture(b, turns)) {
                     let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
                     let name = crate::tf!("Skjámynd {}", "Snapshot {}", p.title());
                     self.open_viewer(ctx, name.clone(), vec![ViewItem { name, kind: "Image".into(), secs: None, source: Source::Bytes(bytes, ext) }]);
                 }
+            }
+            Action::TurnSnapshot(i) => {
+                let key = self.players[i].turn_key();
+                let t = self.snapshot_turns.entry(key).or_insert(0);
+                *t = (*t + 1) % 4;
+                if *t == 0 {
+                    let key = self.players[i].turn_key();
+                    self.snapshot_turns.remove(&key);
+                }
+                self.save_store();
             }
             Action::AddDemo => {
                 if self.find(DEMO_IP).is_none() {
@@ -1612,6 +1643,7 @@ impl App {
     fn detail(&mut self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>) {
         let signed_in = self.signed_in();
         let (group, playing) = self.screen_group_info(i);
+        let snapshot_turn = self.snapshot_turns.get(&self.players[i].turn_key()).copied().unwrap_or(0);
         let p = &mut self.players[i];
         // Header
         let narrow_head = ui.available_width() < 600.0;
@@ -1776,10 +1808,28 @@ impl App {
                 }
                 ui.painter().rect_filled(rect, CornerRadius::same(10), pick((10, 13, 19), (30, 36, 50)));
                 if let Some(tex) = &p.snapshot {
-                    let size = tex.size_vec2();
+                    let turns = snapshot_turn;
+                    let mut size = tex.size_vec2();
+                    if turns % 2 == 1 {
+                        size = Vec2::new(size.y, size.x);
+                    }
                     let scale = (rect.width() / size.x).min(rect.height() / size.y);
                     let img_rect = egui::Rect::from_center_size(rect.center(), size * scale);
-                    ui.painter().image(tex.id(), img_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().add(turned_image(tex.id(), img_rect, turns));
+                    // little round arrow in the top right corner: turns only this picture 90°
+                    let btn = egui::Rect::from_min_size(egui::pos2(rect.right() - 36.0, rect.top() + 8.0), Vec2::splat(28.0));
+                    let r = ui
+                        .interact(btn, ui.id().with(("turn-snapshot", i)), egui::Sense::click())
+                        .on_hover_text(crate::i18n::t(
+                            "Snúa myndinni hér um 90° (aðeins myndinni, skjárinn breytist ekki)",
+                            "Turn this picture 90° (only the picture here, the screen is not changed)",
+                        ));
+                    let fill = if r.hovered() { Color32::from_black_alpha(200) } else { Color32::from_black_alpha(140) };
+                    ui.painter().circle_filled(btn.center(), 14.0, fill);
+                    ui.painter().text(btn.center(), egui::Align2::CENTER_CENTER, "⟳", egui::FontId::proportional(17.0), Color32::WHITE);
+                    if r.clicked() {
+                        actions.push(Action::TurnSnapshot(i));
+                    }
                 } else {
                     let text = if p.snapshot_loading { crate::i18n::t("Tek mynd…", "Taking a picture…") } else { crate::i18n::t("Engin mynd enn", "No picture yet") };
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(16.0), Color32::from_rgb(170, 180, 200));
@@ -2484,6 +2534,7 @@ impl App {
         self.store.set("bsn_email", &tokens.map(|t| t.email).unwrap_or_default());
         let saved: Vec<Saved> = self.players.iter().filter(|p| !p.demo).map(|p| p.saved()).collect();
         self.store.set("players", &saved);
+        self.store.set("snapshot_turns", &self.snapshot_turns);
         if self.lib.groups_frac > 0.0 {
             self.store.set("groups_frac", &self.lib.groups_frac);
         }
@@ -3132,4 +3183,66 @@ pub(crate) fn take_host_drag(ctx: &egui::Context) -> Option<HostFiles> {
 
 pub(crate) fn host_drag_taken(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(host_taken_id())).unwrap_or(false)
+}
+
+/// A picture drawn turned `turns` quarter turns clockwise, filling `rect` (whose sides are
+/// already swapped for odd turns).
+fn turned_image(tex: egui::TextureId, rect: egui::Rect, turns: u8) -> egui::Shape {
+    // corners of the picture: top left, top right, bottom right, bottom left
+    let uv = [egui::pos2(0.0, 0.0), egui::pos2(1.0, 0.0), egui::pos2(1.0, 1.0), egui::pos2(0.0, 1.0)];
+    let at = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+    let k = (turns % 4) as usize;
+    let mut mesh = egui::Mesh::with_texture(tex);
+    for (j, pos) in at.iter().enumerate() {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *pos, uv: uv[(j + 4 - k) % 4], color: Color32::WHITE });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    egui::Shape::mesh(mesh)
+}
+
+/// The snapshot turned `turns` quarter turns clockwise, for the larger view (PNG). The
+/// original bytes when there is nothing to turn or the picture can't be read.
+fn turned_picture(bytes: Vec<u8>, turns: u8) -> Vec<u8> {
+    if turns % 4 == 0 {
+        return bytes;
+    }
+    let Ok(img) = image::load_from_memory(&bytes) else { return bytes };
+    let img = match turns % 4 {
+        1 => img.rotate90(),
+        2 => img.rotate180(),
+        _ => img.rotate270(),
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    match img.write_to(&mut out, image::ImageFormat::Png) {
+        Ok(()) => out.into_inner(),
+        Err(_) => bytes,
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_turns_a_quarter_at_a_time() {
+        // 2×1 picture: left pixel red, right pixel blue
+        let mut img = image::RgbImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        img.put_pixel(1, 0, image::Rgb([0, 0, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert_eq!(turned_picture(png.clone(), 0), png);
+        // one turn clockwise: 1×2, red on top
+        let t = image::load_from_memory(&turned_picture(png.clone(), 1)).unwrap().to_rgb8();
+        assert_eq!((t.width(), t.height()), (1, 2));
+        assert_eq!(t.get_pixel(0, 0).0, [255, 0, 0]);
+        // the corner mapping used on screen agrees: top left shows the picture's bottom left
+        if let egui::Shape::Mesh(m) = turned_image(egui::TextureId::default(), egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1.0, 2.0)), 1) {
+            assert_eq!(m.vertices[0].uv, egui::pos2(0.0, 1.0));
+            assert_eq!(m.vertices[1].uv, egui::pos2(0.0, 0.0));
+        } else {
+            panic!("expected a mesh");
+        }
+    }
 }
