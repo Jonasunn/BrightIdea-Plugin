@@ -151,6 +151,13 @@ impl Timeline {
         self.playing = false;
     }
 
+    /// A change to the first item (sample mode, for pictures).
+    pub(super) fn sample_change(&mut self) {
+        if let Some(c) = self.clips.first_mut() {
+            c.secs += 5.0;
+        }
+    }
+
     pub(super) fn dirty(&self) -> bool {
         self.clips != self.orig
     }
@@ -611,10 +618,7 @@ impl App {
         for t in todo {
             match t {
                 Do::Back => {
-                    if self.lib.open.as_ref().is_some_and(|o| o.tl.dirty()) {
-                        self.toast(crate::i18n::t("Óvistaðar breytingar á tímalínunni voru ekki birtar.", "Unsaved changes on the timeline weren't published."), ToastKind::Info);
-                    }
-                    self.lib.open = None;
+                    self.leave_presentation();
                 }
                 Do::Reload => {
                     if let Some((id, name)) = self.lib.open.as_ref().map(|o| (o.id.clone(), o.name.clone())) {

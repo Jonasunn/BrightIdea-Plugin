@@ -99,6 +99,22 @@ impl App {
     /// dragged onto a screen.
     pub(super) fn presentation_list_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, merged: bool) {
         let mut new_pres = false;
+        let mut save_all = false;
+        // presentations left with unsaved changes: "Vista og birta allt" publishes them
+        let pending = self.lib.stash.len();
+        let pending_busy = self.lib.stash.iter().any(|o| o.saving);
+        let stashed: Vec<String> = self.lib.stash.iter().map(|o| o.id.clone()).collect();
+        let save_all_btn = |ui: &mut egui::Ui, save_all: &mut bool| {
+            let label = if pending > 0 { crate::tf!("💾  Vista og birta allt ({})", "💾  Save and publish all ({})", pending) } else { crate::i18n::t("💾  Vista og birta allt", "💾  Save and publish all").to_string() };
+            let btn = if pending > 0 && !pending_busy { primary_btn(&label) } else { secondary_btn(&label) };
+            let r = ui
+                .add_enabled(pending > 0 && !pending_busy, btn)
+                .on_hover_text(crate::i18n::t("Birta aftur á BSN.cloud allar kynningar með óvistuðum breytingum (þú staðfestir fyrst)", "Publish again on BSN.cloud every presentation with unsaved changes (you confirm first)"))
+                .on_disabled_hover_text(if pending_busy { crate::i18n::t("Er að birta…", "Publishing…") } else { crate::i18n::t("Engar óvistaðar breytingar. Breytingar á kynningu sem þú ferð úr án þess að vista geymast hér.", "No unsaved changes. Changes to a presentation you leave without saving are kept here.") });
+            if r.clicked() {
+                *save_all = true;
+            }
+        };
         let n = self.lib.presentations.as_ref().map(|p| p.len()).unwrap_or(0);
         let busy = self.lib.loading_presentations;
         let sub = if merged {
@@ -117,12 +133,19 @@ impl App {
                     if ui.add(secondary_btn(crate::i18n::t("+  Ný kynning", "+  New presentation"))).on_hover_text(crate::i18n::t("Ný kynning sem afrit af valinni kynningu (eða þeirri fyrstu): skiptu svo um myndir á tímalínunni", "A new presentation as a copy of the chosen one (or the first): then change the pictures on the timeline")).clicked() {
                         new_pres = true;
                     }
+                    save_all_btn(ui, &mut save_all);
                 });
             });
             ui.label(RichText::new(&sub).small().color(c_muted()));
             ui.add_space(4.0);
         } else {
-            Self::header(ui, crate::i18n::t("Kynningar", "Presentations"), &sub, busy, |_| {});
+            Self::header(ui, crate::i18n::t("Kynningar", "Presentations"), &sub, busy, |ui| save_all_btn(ui, &mut save_all));
+        }
+        if save_all {
+            self.lib.save_all_ask = true;
+        }
+        if self.lib.save_all_ask {
+            self.save_all_dialog(ctx);
         }
         let Some(list) = self.lib.presentations.clone() else { return };
         let mut open_pres = None;
@@ -211,7 +234,11 @@ impl App {
                                         if p.model.is_empty() { p.status.clone() } else { format!("{} · {}", p.model, p.status) },
                                         if p.modified.is_empty() { String::new() } else { format!(" · {}", date_text(&p.modified)) }
                                     );
-                                    ui.add(egui::Label::new(RichText::new(sub).size(12.5).color(c_muted())).truncate());
+                                    if stashed.contains(&p.id) {
+                                        ui.add(egui::Label::new(RichText::new(crate::i18n::t("Óvistaðar breytingar", "Unsaved changes")).size(12.5).color(c_orange())).truncate());
+                                    } else {
+                                        ui.add(egui::Label::new(RichText::new(sub).size(12.5).color(c_muted())).truncate());
+                                    }
                                     ui.add_space(8.0);
                                     // Two buttons side by side, or one above the other on a small tile.
                                     let stack = (tile_w - 24.0 - 8.0) / 2.0 < 96.0;
@@ -695,6 +722,158 @@ impl App {
         }
         if close {
             self.lib.add_open = false;
+        }
+    }
+}
+
+/// What "Vista og birta allt" will change for one presentation.
+struct SaveAllRow {
+    name: String,
+    changes: Vec<String>,
+    groups: Vec<String>,
+    screens: Vec<String>,
+}
+
+impl App {
+    /// The screens (by name) in the groups with these names, and how many more screens those
+    /// groups have that aren't on the screen list.
+    fn screens_in_groups(&self, names: &[String]) -> (Vec<String>, usize) {
+        let groups = self.lib.groups.as_deref().unwrap_or(&[]);
+        let mut screens: Vec<String> = Vec::new();
+        let mut missing = 0;
+        for (gi, g) in groups.iter().enumerate().filter(|(_, g)| names.contains(&g.name)) {
+            let here: Vec<String> = self.players.iter().filter(|p| self.in_group(p, g, gi == 0)).map(|p| p.title()).collect();
+            missing += (g.devices as usize).saturating_sub(here.len());
+            for s in here {
+                if !screens.contains(&s) {
+                    screens.push(s);
+                }
+            }
+        }
+        (screens, missing)
+    }
+
+    /// "Vista og birta allt?": every presentation with unsaved changes, what changes in it and
+    /// the screens that get it; on yes they are all published again.
+    pub(super) fn save_all_dialog(&mut self, ctx: &egui::Context) {
+        if self.lib.stash.is_empty() {
+            self.lib.save_all_ask = false;
+            return;
+        }
+        let rows: Vec<SaveAllRow> = self
+            .lib
+            .stash
+            .iter()
+            .map(|o| {
+                let groups = o.detail.as_ref().map(|d| d.groups.clone()).unwrap_or_default();
+                let (screens, _) = self.screens_in_groups(&groups);
+                SaveAllRow { name: o.name.clone(), changes: o.tl.changes(), groups, screens }
+            })
+            .collect();
+        let mut all_groups: Vec<String> = Vec::new();
+        for r in &rows {
+            for g in &r.groups {
+                if !all_groups.contains(g) {
+                    all_groups.push(g.clone());
+                }
+            }
+        }
+        let (all_screens, missing) = self.screens_in_groups(&all_groups);
+        let mut decided = None;
+        modal(ctx, "save-all", |ui| {
+            ui.set_width(540.0);
+            ui.label(RichText::new(crate::i18n::t("Vista og birta allt?", "Save and publish all?")).size(20.0).strong().color(c_text()));
+            ui.add_space(4.0);
+            let lead = if rows.len() == 1 {
+                crate::i18n::t("Þessi kynning með óvistuðum breytingum verður birt aftur á BSN.cloud:", "This presentation with unsaved changes will be published again on BSN.cloud:").to_string()
+            } else {
+                crate::tf!("{} kynningar með óvistuðum breytingum verða birtar aftur á BSN.cloud:", "{} presentations with unsaved changes will be published again on BSN.cloud:", rows.len())
+            };
+            ui.label(RichText::new(lead).color(c_muted()));
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().id_salt("save-all-list").max_height(300.0).show(ui, |ui| {
+                for r in &rows {
+                    ui.label(RichText::new(&r.name).strong().color(c_text()));
+                    for ch in r.changes.iter().take(6) {
+                        ui.label(RichText::new(format!("   {ch}")).small().color(c_text()));
+                    }
+                    if r.changes.len() > 6 {
+                        ui.label(RichText::new(crate::tf!("   og {} fleiri breytingar", "   and {} more changes", r.changes.len() - 6)).small().color(c_muted()));
+                    }
+                    let on = if r.groups.is_empty() {
+                        crate::i18n::t("   Enginn skjáhópur spilar hana núna.", "   No screen group plays it now.").to_string()
+                    } else if r.screens.is_empty() {
+                        crate::tf!("   Hópar: {}", "   Groups: {}", r.groups.join(", "))
+                    } else {
+                        crate::tf!("   Hópar: {} · skjáir: {}", "   Groups: {} · screens: {}", r.groups.join(", "), r.screens.join(", "))
+                    };
+                    ui.label(RichText::new(on).small().color(c_muted()));
+                    ui.add_space(6.0);
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new(crate::i18n::t("Skjáir sem breytast", "Screens that change")).strong().color(c_text()));
+            if all_screens.is_empty() && missing == 0 {
+                ui.label(RichText::new(crate::i18n::t("Engir skjáir á skjálistanum þínum spila þessar kynningar núna.", "No screens on your screen list play these presentations now.")).color(c_muted()));
+            } else {
+                for s in &all_screens {
+                    ui.label(RichText::new(format!("–  {s}")).color(c_text()));
+                }
+                if missing > 0 {
+                    ui.label(RichText::new(crate::tf!("+ {missing} skjáir sem eru ekki á skjálistanum þínum", "+ {missing} screens that aren't on your screen list")).color(c_muted()));
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(crate::i18n::t("Skjáirnir sækja nýja efnið við næstu tengingu.", "The screens get the new content when they next connect.")).small().color(c_muted()));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if ui.add_sized([200.0, 38.0], primary_btn(crate::i18n::t("Já, vista og birta allt", "Yes, save and publish all"))).clicked() {
+                    decided = Some(true);
+                }
+                if ui.add_sized([110.0, 38.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
+                    decided = Some(false);
+                }
+            });
+        });
+        match decided {
+            Some(true) => {
+                self.lib.save_all_ask = false;
+                let mut jobs = Vec::new();
+                for o in self.lib.stash.iter_mut().filter(|o| !o.saving) {
+                    if let Some(d) = o.detail.clone() {
+                        o.saving = true;
+                        o.error = None;
+                        jobs.push((o.id.clone(), d, o.tl.specs()));
+                    }
+                }
+                for (id, d, slides) in jobs {
+                    let id2 = id.clone();
+                    self.lib_spawn(
+                        ctx,
+                        move |t| LibMsg::Republished { result: library::save_timeline(&t, &d, &slides).map(|(b, a)| Some((d.entity.clone(), b, a))), id },
+                        move |e| LibMsg::Republished { id: id2, result: Err(e) },
+                    );
+                }
+            }
+            Some(false) => self.lib.save_all_ask = false,
+            None => {}
+        }
+    }
+
+    /// Leaves the open presentation; unsaved changes on its timeline are kept for later
+    /// ("Vista og birta allt", or opening it again).
+    pub(super) fn leave_presentation(&mut self) {
+        let Some(mut o) = self.lib.open.take() else { return };
+        if o.tl.dirty() && o.detail.is_some() {
+            o.confirm = false;
+            o.picking = None;
+            let name = o.name.clone();
+            self.lib.stash.retain(|s| s.id != o.id);
+            self.lib.stash.push(o);
+            self.toast(
+                crate::tf!("Breytingarnar á „{name}“ eru geymdar. „Vista og birta allt“ birtir þær.", "The changes to “{name}” are kept. “Save and publish all” publishes them."),
+                ToastKind::Info,
+            );
         }
     }
 }

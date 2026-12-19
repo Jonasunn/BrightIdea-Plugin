@@ -186,6 +186,11 @@ pub(super) struct Library {
     /// `--sample-library`: show made-up content without signing in (to look at the browser).
     pub(super) sample: bool,
     open: Option<OpenPres>,
+    /// Presentations left with unsaved changes on their timeline (kept until they are
+    /// published, e.g. with "Vista og birta allt", or opened again).
+    stash: Vec<OpenPres>,
+    /// "Vista og birta allt": waiting for a yes.
+    save_all_ask: bool,
     pres_filter: String,
     group_filter: String,
     pres_selected: Option<usize>,
@@ -373,6 +378,17 @@ impl Library {
     }
 
     /// `--open-sample`: the sample "Hádegisseðill" open on its timeline (no account needed).
+    /// Sample mode "saveall": the sample presentation left with a change, and "Vista og birta
+    /// allt?" asked (for pictures).
+    pub(super) fn sample_save_all(&mut self, ask: bool) {
+        self.open_sample();
+        if let Some(mut o) = self.open.take() {
+            o.tl.sample_change();
+            self.stash.push(o);
+            self.save_all_ask = ask;
+        }
+    }
+
     pub(super) fn open_sample(&mut self) {
         let content = self.content.clone().unwrap_or_default();
         let pick = |name: &str| content.iter().find(|c| c.name == name).cloned();
@@ -634,9 +650,29 @@ impl App {
                 }
             }
             LibMsg::Republished { id, result } => {
-                let name = lib.open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+                let name = lib
+                    .open
+                    .as_ref()
+                    .filter(|o| o.id == id)
+                    .map(|o| o.name.clone())
+                    .or_else(|| lib.stash.iter().find(|o| o.id == id).map(|o| o.name.clone()))
+                    .or_else(|| lib.presentations.as_ref().and_then(|l| l.iter().find(|p| p.id == id)).map(|p| p.name.clone()))
+                    .or_else(|| lib.open.as_ref().map(|o| o.name.clone()))
+                    .unwrap_or_default();
                 if let Some(o) = lib.open.as_mut().filter(|o| o.id == id) {
                     o.saving = false;
+                }
+                // a presentation kept with unsaved changes ("Vista og birta allt")
+                let from_stash = lib.stash.iter().position(|o| o.id == id);
+                match (&result, from_stash) {
+                    (Ok(_), Some(k)) => {
+                        lib.stash.remove(k);
+                    }
+                    (Err(e), Some(k)) => {
+                        lib.stash[k].saving = false;
+                        lib.stash[k].error = Some(e.clone());
+                    }
+                    _ => {}
                 }
                 match result {
                     Ok(docs) => {
@@ -650,10 +686,10 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        if let Some(o) = self.lib.open.as_mut() {
+                        if let Some(o) = self.lib.open.as_mut().filter(|o| o.id == id) {
                             o.error = Some(e.clone());
                         }
-                        self.toast(crate::tf!("Kynningin var ekki vistuð: {e}", "The presentation wasn't saved: {e}"), ToastKind::Error);
+                        self.toast(crate::tf!("Kynningin „{name}“ var ekki vistuð: {e}", "The presentation “{name}” wasn't saved: {e}"), ToastKind::Error);
                     }
                 }
             }
@@ -1366,6 +1402,13 @@ impl App {
     }
 
     fn open_presentation(&mut self, ctx: &egui::Context, id: String, name: String) {
+        // left earlier with unsaved changes: carry on with them
+        if self.lib.open.is_none() {
+            if let Some(k) = self.lib.stash.iter().position(|o| o.id == id) {
+                self.lib.open = Some(self.lib.stash.remove(k));
+                return;
+            }
+        }
         // Opening again (after saving or "Uppfæra") keeps the zoom and the library's folder.
         let (tl, side, bottom_day) = match self.lib.open.take().filter(|o| o.id == id) {
             Some(o) => (timeline::Timeline::keep_view(&o.tl), o.side, o.bottom_day),

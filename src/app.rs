@@ -63,6 +63,9 @@ fn c_line() -> Color32 { Color32::from_rgb(0x24, 0x25, 0x27) }
 const SEARCH_SECONDS: u64 = 8;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEMO_IP: &str = "sýnidæmi";
+/// A screen's snapshot is shown standing up (a quarter turn to the left) until it is turned:
+/// the screens hang vertically, so their 1920×1080 picture is sideways.
+const SNAPSHOT_TURN_DEFAULT: u8 = 3;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Saved {
@@ -539,9 +542,7 @@ impl App {
         App {
             images: ImageCache::default(),
             viewer_jobs: Vec::new(),
-            snapshot_turns: if sample_mode.as_deref() == Some("snap") {
-                [("DEMO00001".to_string(), 1u8)].into_iter().collect()
-            } else if sample {
+            snapshot_turns: if sample {
                 Default::default()
             } else { store.get("snapshot_turns").unwrap_or_default() },
             view: View::Screens,
@@ -555,6 +556,10 @@ impl App {
                     l.set_sample_plan(pres, groups);
                     if sample_mode.as_deref() == Some("open") {
                         l.open_sample();
+                    }
+                    // "saveall": asks "Vista og birta allt?"; "pending": only the change waiting
+                    if matches!(sample_mode.as_deref(), Some("saveall") | Some("pending")) {
+                        l.sample_save_all(sample_mode.as_deref() == Some("saveall"));
                     }
                 }
                 l
@@ -966,7 +971,7 @@ impl App {
             Action::AssignPresentation(i, pres) => self.assign_to_screen(ctx, i, pres),
             Action::PreviewSnapshot(i) => {
                 let p = &self.players[i];
-                let turns = self.snapshot_turns.get(&p.turn_key()).copied().unwrap_or(0);
+                let turns = self.snapshot_turns.get(&p.turn_key()).copied().unwrap_or(SNAPSHOT_TURN_DEFAULT);
                 if let Some(bytes) = p.snapshot_bytes.clone().map(|b| turned_picture(b, turns)) {
                     let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
                     let name = crate::tf!("Skjámynd {}", "Snapshot {}", p.title());
@@ -975,12 +980,9 @@ impl App {
             }
             Action::TurnSnapshot(i) => {
                 let key = self.players[i].turn_key();
-                let t = self.snapshot_turns.entry(key).or_insert(0);
+                // kept even when back to 0 (upright), since a screen not turned yet shows it standing up
+                let t = self.snapshot_turns.entry(key).or_insert(SNAPSHOT_TURN_DEFAULT);
                 *t = (*t + 1) % 4;
-                if *t == 0 {
-                    let key = self.players[i].turn_key();
-                    self.snapshot_turns.remove(&key);
-                }
                 self.save_store();
             }
             Action::AddDemo => {
@@ -1643,7 +1645,7 @@ impl App {
     fn detail(&mut self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>) {
         let signed_in = self.signed_in();
         let (group, playing) = self.screen_group_info(i);
-        let snapshot_turn = self.snapshot_turns.get(&self.players[i].turn_key()).copied().unwrap_or(0);
+        let snapshot_turn = self.snapshot_turns.get(&self.players[i].turn_key()).copied().unwrap_or(SNAPSHOT_TURN_DEFAULT);
         let p = &mut self.players[i];
         // Header
         let narrow_head = ui.available_width() < 600.0;
@@ -1846,7 +1848,7 @@ impl App {
                 ui.add_space(6.0);
                 // Turn the picture upside down (a screen hung the other way round); pressing again turns it back.
                 if ui
-                    .add_sized([inner, 38.0], secondary_btn(crate::i18n::t("⟳  Snúa mynd um 180°", "⟳  Turn picture 180°")))
+                    .add_sized([inner, 38.0], secondary_btn(crate::i18n::t("⟳  Snúa skjá um 180°", "⟳  Turn player 180°")))
                     .on_hover_text(crate::i18n::t("Snýr öllu sem skjárinn sýnir á hvolf, t.d. ef sjónvarpið er hengt upp öfugt, og það helst eftir endurræsingu. Spilarinn endurræsir sig (um eina mínútu). Ýttu aftur til að snúa til baka.", "Turns everything the screen shows upside down, e.g. when the TV hangs upside down, and it stays after a restart. The player restarts (about a minute). Press again to turn it back."))
                     .clicked()
                 {
