@@ -162,6 +162,9 @@ pub(super) struct Library {
     /// Share of the screens column the screen groups take (the line under them is dragged to
     /// move it; 0 = not chosen yet).
     pub(super) groups_frac: f32,
+    /// Share of the page's width the chosen screen's column on the right takes (the line
+    /// beside it is dragged to move it; 0 = not chosen yet).
+    pub(super) detail_frac: f32,
     pub(super) content: Option<Vec<ContentItem>>,
     presentations: Option<Vec<Presentation>>,
     pub(super) groups: Option<Vec<Group>>,

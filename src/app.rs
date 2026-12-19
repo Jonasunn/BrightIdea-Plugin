@@ -549,6 +549,11 @@ impl App {
             lib: {
                 let mut l = Library::default();
                 l.groups_frac = store.get::<f32>("groups_frac").unwrap_or(0.0);
+                l.detail_frac = store.get::<f32>("detail_frac").unwrap_or(0.0);
+                // sample mode "wide": the screen's column moved wider (for pictures)
+                if sample_mode.as_deref() == Some("wide") {
+                    l.detail_frac = 0.5;
+                }
                 if sample {
                     l.sample = true;
                     l.content = Some(library_ui::sample_content());
@@ -2419,8 +2424,13 @@ impl App {
                 // chosen screen's controls on the right.
                 let total = ui.available_width();
                 let list_w = 230.0_f32.min(total * 0.24);
-                let detail_w = 400.0_f32.min(total * 0.38);
                 let gap = 12.0 + ui.spacing().item_spacing.x;
+                // the person moves the line between the tiles and the screen's column
+                let detail_w = {
+                    let w = if self.lib.detail_frac > 0.0 { total * self.lib.detail_frac } else { 400.0_f32.min(total * 0.38) };
+                    let most = (total - list_w - 2.0 * gap - 330.0).max(260.0);
+                    w.clamp(260.0_f32.min(most), most)
+                };
                 let tiles_w = (total - list_w - detail_w - 2.0 * gap).max(220.0);
                 let h = ui.available_height();
                 ui.horizontal_top(|ui| {
@@ -2434,7 +2444,22 @@ impl App {
                         ui.set_width(tiles_w);
                         self.screen_tiles(ctx, ui);
                     });
-                    ui.add_space(12.0);
+                    // the line between the tiles and the screen's column: drag it sideways
+                    // (as wide as the space it replaces: 12 points with the spacing on its far side)
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new((12.0 - ui.spacing().item_spacing.x).max(4.0), h), egui::Sense::drag());
+                    let resp = resp.on_hover_text(crate::i18n::t("Dragðu til að færa skilin", "Drag to move the line"));
+                    let hot = resp.hovered() || resp.dragged();
+                    if hot {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    }
+                    let c = egui::pos2(r.center().x, r.top() + (h / 2.0).min(220.0));
+                    ui.painter().line_segment([egui::pos2(c.x, c.y - 28.0), egui::pos2(c.x, c.y + 28.0)], Stroke::new(if hot { 3.0 } else { 2.0 }, if hot { c_accent() } else { c_border() }));
+                    if resp.dragged() && total > 0.0 {
+                        self.lib.detail_frac = ((detail_w - resp.drag_delta().x) / total).clamp(0.1, 0.9);
+                    }
+                    if resp.drag_stopped() {
+                        self.save_store();
+                    }
                     ui.vertical(|ui| {
                         ui.set_width(detail_w);
                         egui::ScrollArea::vertical().id_salt("detail-col").max_height(h).auto_shrink([false, false]).show(ui, |ui| {
@@ -2537,6 +2562,9 @@ impl App {
         let saved: Vec<Saved> = self.players.iter().filter(|p| !p.demo).map(|p| p.saved()).collect();
         self.store.set("players", &saved);
         self.store.set("snapshot_turns", &self.snapshot_turns);
+        if self.lib.detail_frac > 0.0 {
+            self.store.set("detail_frac", &self.lib.detail_frac);
+        }
         if self.lib.groups_frac > 0.0 {
             self.store.set("groups_frac", &self.lib.groups_frac);
         }
