@@ -244,5 +244,21 @@ impl App {
                 }
             }
         }
+        ui.separator();
+        // the cached copies of BSN.cloud files (videos for the timeline, pictures for previews)
+        let (files, bytes) = crate::library::cache_usage(self.history.is_empty());
+        let r = ui
+            .add_enabled(files > 0, egui::Button::new(crate::i18n::t("🗑  Hreinsa skyndiminni…", "🗑  Clear the cache…")))
+            .on_hover_text(crate::tf!(
+                "{} skrár ({}) sem BrightIdea hefur sótt til að forskoða og spila. Þær sækjast aftur þegar þarf.",
+                "{} files ({}) BrightIdea has fetched to preview and play. They are fetched again when needed.",
+                files,
+                library_ui::size_text(bytes)
+            ))
+            .on_disabled_hover_text(crate::i18n::t("Skyndiminnið er tómt.", "The cache is empty."));
+        if r.clicked() {
+            ui.close_menu();
+            self.confirm_clear_cache = Some((files, bytes));
+        }
     }
 }

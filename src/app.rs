@@ -447,6 +447,8 @@ pub struct App {
     last_ping: Instant,
     add_dialog: Option<AddDialog>,
     confirm_reboot: Option<usize>,
+    /// "Hreinsa skyndiminni…": waiting for a yes (how many files, how many bytes).
+    confirm_clear_cache: Option<(usize, u64)>,
     toasts: Vec<Toast>,
     screenshot: Option<PathBuf>,
     frame: u64,
@@ -585,6 +587,8 @@ impl App {
             last_ping: Instant::now(),
             add_dialog: None,
             confirm_reboot: None,
+            // sample mode "clearcache": the question asked (for pictures)
+            confirm_clear_cache: if sample_mode.as_deref() == Some("clearcache") { Some((12, 345_678_901)) } else { None },
             toasts: Vec::new(),
             // sample mode: no network search (pictures show only made-up screens)
             screenshot: if sample { Some(PathBuf::new()) } else { None },
@@ -1813,7 +1817,9 @@ impl App {
                 ui.set_width(inner);
                 section_title(ui, crate::i18n::t("Hvað er á skjánum?", "What is on the screen?"), crate::i18n::t("Taktu mynd af því sem skjárinn sýnir núna.", "Take a picture of what the screen shows now."));
                 ui.add_space(10.0);
-                let h = (inner * 9.0 / 16.0).min(240.0);
+                // a picture standing up (vertical screen) gets a taller box; lying down as before
+                let standing = p.snapshot.is_some() && snapshot_turn % 2 == 1;
+                let h = if standing { (inner * 1.15).min(460.0) } else { (inner * 9.0 / 16.0).min(240.0) };
                 let (rect, snap_resp) = ui.allocate_exact_size(Vec2::new(inner, h), egui::Sense::click());
                 if p.snapshot.is_some() && snap_resp.on_hover_text(crate::i18n::t("Smelltu til að sjá stærra", "Click to see it larger")).on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
                     actions.push(Action::PreviewSnapshot(i));
@@ -1872,7 +1878,8 @@ impl App {
                 ui.add_space(10.0);
                 // Side by side when there is room, one above the other in the narrow column.
                 let stacked = inner < 300.0;
-                let row = if stacked { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Center) };
+                // (top-aligned: a centred row in the scrolling column would take all the height below it)
+                let row = if stacked { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Min) };
                 ui.with_layout(row, |ui| {
                     let w = if stacked { inner } else { (ui.available_width() - 10.0) / 2.0 };
                     let local = !p.cloud();
@@ -2200,6 +2207,47 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         self.account_window(ctx, actions);
         self.update_window(ctx);
+        if let Some((files, bytes)) = self.confirm_clear_cache {
+            let mut decided = None;
+            modal(ctx, "clear-cache", |ui| {
+                ui.set_width(440.0);
+                ui.label(RichText::new(crate::i18n::t("Hreinsa skyndiminni?", "Clear the cache?")).size(20.0).strong().color(c_text()));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(crate::tf!(
+                        "{} skrám ({}) sem BrightIdea hefur sótt af BSN.cloud til að forskoða og spila verður eytt af þessari tölvu. Þær sækjast aftur þegar þarf. Ekkert breytist á BSN.cloud eða á skjánum.",
+                        "{} files ({}) BrightIdea has fetched from BSN.cloud to preview and play will be deleted from this computer. They are fetched again when needed. Nothing changes on BSN.cloud or on the screens.",
+                        files,
+                        library_ui::size_text(bytes)
+                    ))
+                    .color(c_muted()),
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.add_sized([150.0, 32.0], danger_btn(crate::i18n::t("Já, hreinsa", "Yes, clear it"))).clicked() {
+                        decided = Some(true);
+                    }
+                    if ui.add_sized([110.0, 32.0], secondary_btn(crate::i18n::t("Hætta við", "Cancel"))).clicked() {
+                        decided = Some(false);
+                    }
+                });
+            });
+            match decided {
+                Some(true) => {
+                    self.confirm_clear_cache = None;
+                    // copies kept for undoing a delete stay while there is something to undo
+                    let (n, freed, kept) = crate::library::clear_cache(self.history.is_empty());
+                    let mut text = crate::tf!("Skyndiminnið var hreinsað: {} skrár ({}).", "The cache was cleared: {} files ({}).", n, library_ui::size_text(freed));
+                    if kept > 0 {
+                        text.push(' ');
+                        text.push_str(&crate::tf!("{} skrár voru í notkun og urðu eftir.", "{} files were in use and were left.", kept));
+                    }
+                    self.toast(text, ToastKind::Ok);
+                }
+                Some(false) => self.confirm_clear_cache = None,
+                None => {}
+            }
+        }
         if let Some(i) = self.confirm_reboot {
             let name = self.players.get(i).map(|p| p.title()).unwrap_or_default();
             let mut close = false;
@@ -2431,12 +2479,18 @@ impl App {
                 let list_w = 230.0_f32.min(total * 0.24);
                 let gap = 12.0 + ui.spacing().item_spacing.x;
                 // the person moves the line between the tiles and the screen's column
+                // The screen's column is never narrower than DETAIL_MIN (its contents stop fitting
+                // below that) and the middle keeps TILES_MIN; the three always fit the page.
+                const DETAIL_MIN: f32 = 390.0;
+                const TILES_MIN: f32 = 330.0;
+                let room = (total - list_w - 2.0 * gap).max(0.0);
                 let detail_w = {
                     let w = if self.lib.detail_frac > 0.0 { total * self.lib.detail_frac } else { 400.0_f32.min(total * 0.38) };
-                    let most = (total - list_w - 2.0 * gap - 330.0).max(260.0);
-                    w.clamp(260.0_f32.min(most), most)
+                    let most = (room - TILES_MIN).max(DETAIL_MIN);
+                    // a small window: both give way, the middle down to 220
+                    w.clamp(DETAIL_MIN, most).min((room - 220.0).max(room * 0.5))
                 };
-                let tiles_w = (total - list_w - detail_w - 2.0 * gap).max(220.0);
+                let tiles_w = (room - detail_w).max(0.0);
                 let h = ui.available_height();
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {

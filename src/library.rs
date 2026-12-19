@@ -498,6 +498,57 @@ pub fn cache_dir() -> std::path::PathBuf {
     crate::data_dir(true).join("cache")
 }
 
+/// The files in the cache, and their size together. `with_undo`: also the copies of deleted
+/// files kept for Afturkalla (the "eytt" folder).
+pub fn cache_usage(with_undo: bool) -> (usize, u64) {
+    let mut n = 0;
+    let mut bytes = 0;
+    walk_cache(&cache_dir(), with_undo, &mut |_, len| {
+        n += 1;
+        bytes += len;
+    });
+    (n, bytes)
+}
+
+/// Removes the cached files (they are fetched again when needed): the count and size removed,
+/// and how many couldn't be removed (e.g. a video playing now). `with_undo` as in `cache_usage`.
+pub fn clear_cache(with_undo: bool) -> (usize, u64, usize) {
+    let (mut n, mut bytes, mut kept) = (0, 0, 0);
+    walk_cache(&cache_dir(), with_undo, &mut |p, len| {
+        if std::fs::remove_file(p).is_ok() {
+            n += 1;
+            bytes += len;
+        } else {
+            kept += 1;
+        }
+    });
+    // folders left empty
+    if with_undo {
+        if let Ok(rd) = std::fs::read_dir(cache_dir().join("eytt")) {
+            for e in rd.flatten() {
+                let _ = std::fs::remove_dir(e.path());
+            }
+        }
+        let _ = std::fs::remove_dir(cache_dir().join("eytt"));
+    }
+    (n, bytes, kept)
+}
+
+fn walk_cache(dir: &std::path::Path, with_undo: bool, f: &mut dyn FnMut(&std::path::Path, u64)) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_dir() {
+            if with_undo || p.file_name().is_none_or(|n| n != "eytt") {
+                walk_cache(&p, with_undo, f);
+            }
+        } else {
+            f(&p, m.len());
+        }
+    }
+}
+
 /// The cache file name for a download: a short hash of its address plus the file's own name.
 pub fn cache_name(url: &str, name: &str) -> String {
     let h: String = Sha1::digest(url.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
@@ -1588,6 +1639,25 @@ pub fn set_entry_presentation(e: &mut Value, id: &str, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_walk_leaves_undo_copies_unless_asked() {
+        let d = std::env::temp_dir().join(format!("bi-cache-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("eytt").join("1")).unwrap();
+        std::fs::write(d.join("a.mp4"), b"12345").unwrap();
+        std::fs::write(d.join("eytt").join("1").join("b.jpg"), b"123").unwrap();
+        let count = |with_undo: bool| {
+            let (mut n, mut b) = (0, 0);
+            walk_cache(&d, with_undo, &mut |_, len| {
+                n += 1;
+                b += len;
+            });
+            (n, b)
+        };
+        assert_eq!(count(false), (1, 5));
+        assert_eq!(count(true), (2, 8));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn entries_change_time_days_and_presentation() {
