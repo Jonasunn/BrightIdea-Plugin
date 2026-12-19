@@ -85,6 +85,9 @@ jobs:
     # Windows is released even when GitHub has no Mac machine free (re-run the Mac job later;
     # this job then adds the Mac file to the same release).
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success'
+    # A step's own env isn't visible in its `if`, so whether the token exists is set here.
+    env:
+      HAS_UPDATES_TOKEN: ${{ secrets.UPDATES_TOKEN != '' }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -101,7 +104,7 @@ jobs:
       - name: Release in the public updates repository
         env:
           GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
-        if: env.GH_TOKEN != ''
+        if: env.HAS_UPDATES_TOKEN == 'true'
         run: |
           gh release view "$GITHUB_REF_NAME" --repo Jonasunn/BrightIdea-updates >/dev/null 2>&1 || \
             gh release create "$GITHUB_REF_NAME" --repo Jonasunn/BrightIdea-updates \
