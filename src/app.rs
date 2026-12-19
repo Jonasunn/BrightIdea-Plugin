@@ -524,7 +524,7 @@ impl App {
         } else {
             let mut demo = Player::demo();
             // "snap": the sample screen shows a snapshot, turned a quarter (for pictures)
-            if sample_mode.as_deref() == Some("snap") {
+            if sample_mode.as_deref().is_some_and(|m| m.contains("snap")) {
                 demo.snapshot = Some(ctx.load_texture("snap-sample", demo_picture(), egui::TextureOptions::LINEAR));
                 demo.snapshot_info = crate::i18n::t("Sýnimynd", "Sample picture").to_string();
             }
@@ -554,6 +554,11 @@ impl App {
                 if sample_mode.as_deref() == Some("wide") {
                     l.detail_frac = 0.5;
                 }
+                // "narrow…": the screen's column at its narrowest
+                if sample_mode.as_deref().is_some_and(|m| m.starts_with("narrow")) {
+                    l.detail_frac = 0.01;
+                }
+                l.sample_bottom = sample_mode.as_deref().is_some_and(|m| m.ends_with("-bottom"));
                 if sample {
                     l.sample = true;
                     l.content = Some(library_ui::sample_content());
@@ -1739,10 +1744,10 @@ impl App {
                 let is_on = p.display.as_ref().map(|d| d.power != "standby").or(p.hdmi_off.map(|off| !off));
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 10.0) / 2.0;
-                    if ui.add_sized([w, 40.0], big_toggle(crate::i18n::t("Kveikt", "On"), is_on == Some(true), c_green(), c_green_soft())).clicked() {
+                    if ui.add_sized([w, 30.0], big_toggle(crate::i18n::t("Kveikt", "On"), is_on == Some(true), c_green(), c_green_soft())).clicked() {
                         actions.push(Action::Power(i, true));
                     }
-                    if ui.add_sized([w, 40.0], big_toggle(crate::i18n::t("Biðstaða", "Standby"), is_on == Some(false), c_orange(), c_orange_soft())).clicked() {
+                    if ui.add_sized([w, 30.0], big_toggle(crate::i18n::t("Biðstaða", "Standby"), is_on == Some(false), c_orange(), c_orange_soft())).clicked() {
                         actions.push(Action::Power(i, false));
                     }
                 });
@@ -1792,10 +1797,10 @@ impl App {
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 10.0) / 2.0;
                         let out = d.output.to_ascii_uppercase();
-                        if ui.add_sized([w, 44.0], choice_btn(crate::i18n::t("Efni spilarans", "The player's content"), out == "HDMI1")).clicked() {
+                        if ui.add_sized([w, 30.0], choice_btn(crate::i18n::t("Efni spilarans", "The player's content"), out == "HDMI1")).clicked() {
                             actions.push(Action::Output(i, "HDMI1"));
                         }
-                        if ui.add_sized([w, 44.0], choice_btn(crate::i18n::t("HDMI-inntak", "HDMI input"), out == "HDMI2")).clicked() {
+                        if ui.add_sized([w, 30.0], choice_btn(crate::i18n::t("HDMI-inntak", "HDMI input"), out == "HDMI2")).clicked() {
                             actions.push(Action::Output(i, "HDMI2"));
                         }
                     });
@@ -1846,14 +1851,14 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!p.snapshot_loading, |ui| {
-                    if ui.add_sized([inner, 40.0], primary_btn(crate::i18n::t("📷  Taka skjámynd", "📷  Take a snapshot"))).clicked() {
+                    if ui.add_sized([inner, 30.0], primary_btn(crate::i18n::t("📷  Taka skjámynd", "📷  Take a snapshot"))).clicked() {
                         actions.push(Action::Snapshot(i));
                     }
                 });
                 ui.add_space(6.0);
                 // Turn the picture upside down (a screen hung the other way round); pressing again turns it back.
                 if ui
-                    .add_sized([inner, 38.0], secondary_btn(crate::i18n::t("⟳  Snúa skjá um 180°", "⟳  Turn player 180°")))
+                    .add_sized([inner, 28.0], secondary_btn(crate::i18n::t("⟳  Snúa skjá um 180°", "⟳  Turn player 180°")))
                     .on_hover_text(crate::i18n::t("Snýr öllu sem skjárinn sýnir á hvolf, t.d. ef sjónvarpið er hengt upp öfugt, og það helst eftir endurræsingu. Spilarinn endurræsir sig (um eina mínútu). Ýttu aftur til að snúa til baka.", "Turns everything the screen shows upside down, e.g. when the TV hangs upside down, and it stays after a restart. The player restarts (about a minute). Press again to turn it back."))
                     .clicked()
                 {
@@ -1866,19 +1871,19 @@ impl App {
                 section_title(ui, crate::i18n::t("Ef eitthvað er að", "If something is wrong"), crate::i18n::t("Prófaðu fyrst að endurræsa kynninguna.", "First try restarting the presentation."));
                 ui.add_space(10.0);
                 // Side by side when there is room, one above the other in the narrow column.
-                let stacked = inner < 440.0;
+                let stacked = inner < 300.0;
                 let row = if stacked { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Center) };
                 ui.with_layout(row, |ui| {
                     let w = if stacked { inner } else { (ui.available_width() - 10.0) / 2.0 };
                     let local = !p.cloud();
                     let r = ui
-                        .add_enabled_ui(local, |ui| ui.add_sized([w, 42.0], secondary_btn(crate::i18n::t("⟲  Endurræsa kynningu", "⟲  Restart presentation"))))
+                        .add_enabled_ui(local, |ui| ui.add_sized([w, 30.0], secondary_btn(crate::i18n::t("⟲  Endurræsa kynningu", "⟲  Restart presentation"))))
                         .inner
                         .on_disabled_hover_text(crate::i18n::t("Virkar aðeins þegar skjárinn er á sama neti og tölvan.", "Only works when the screen is on the same network as the computer."));
                     if r.clicked() {
                         actions.push(Action::RestartPresentation(i));
                     }
-                    if ui.add_sized([w, 42.0], danger_btn(crate::i18n::t("Endurræsa spilara", "Restart player"))).clicked() {
+                    if ui.add_sized([w, 30.0], danger_btn(crate::i18n::t("Endurræsa spilara", "Restart player"))).clicked() {
                         actions.push(Action::AskReboot(i));
                     }
                 });
@@ -1890,13 +1895,13 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let resp = ui.add_sized(
-                        [ui.available_width() - 98.0, 36.0],
+                        [(ui.available_width() - 78.0).max(60.0), 30.0],
                         egui::TextEdit::singleline(&mut p.udp_text).hint_text(crate::i18n::t("t.d. naesta eða tilbod", "e.g. naesta or tilbod")),
                     );
                     let enter = resp.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
                     let local = !p.cloud();
                     let r = ui
-                        .add_enabled_ui(local, |ui| ui.add_sized([88.0, 36.0], primary_btn(crate::i18n::t("Senda", "Send"))))
+                        .add_enabled_ui(local, |ui| ui.add_sized([70.0, 30.0], primary_btn(crate::i18n::t("Senda", "Send"))))
                         .inner
                         .on_disabled_hover_text(crate::i18n::t("Skipanir virka aðeins þegar skjárinn er á sama neti og tölvan.", "Commands only work when the screen is on the same network as the computer."));
                     if local && (r.clicked() || enter) {
@@ -2468,6 +2473,9 @@ impl App {
                                 Some(i) if i < self.players.len() => self.detail(ui, i, &mut actions),
                                 _ => self.empty_compact(ui, &mut actions),
                             }
+                            if self.lib.sample_bottom {
+                                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                            }
                         });
                     });
                 });
@@ -2891,7 +2899,7 @@ fn choice_btn(text: &str, on: bool) -> egui::Button<'static> {
 
 fn big_toggle(text: &str, on: bool, fg: Color32, soft: Color32) -> egui::Button<'static> {
     let (col, bg, st) = if on { (Color32::WHITE, fg, fg) } else { (fg, soft, soft) };
-    egui::Button::new(RichText::new(if on { format!("●  {text}") } else { format!("○  {text}") }).size(15.5).strong().color(col))
+    egui::Button::new(RichText::new(text.to_string()).size(14.0).strong().color(col))
         .fill(bg)
         .stroke(Stroke::new(1.5_f32, st))
         .corner_radius(CornerRadius::same(10))
@@ -2900,15 +2908,23 @@ fn big_toggle(text: &str, on: bool, fg: Color32, soft: Color32) -> egui::Button<
 /// A labelled 0–100 slider; returns the new value when the person lets go.
 fn level_slider(ui: &mut egui::Ui, level: Level, value: &mut f32, enabled: bool) -> Option<f32> {
     let mut out = None;
+    let icon = match level {
+        Level::Brightness => "💡",
+        Level::Volume => "🔊",
+        Level::Contrast => "◐",
+    };
+    let label = format!("{icon}  {}", level.label());
+    // In a narrow column the name goes above the slider, so the slider gets the whole width.
+    let narrow = ui.available_width() < 330.0;
     ui.add_enabled_ui(enabled, |ui| {
+        if narrow {
+            ui.label(RichText::new(&label).color(c_text()));
+        }
         ui.horizontal(|ui| {
-            let icon = match level {
-                Level::Brightness => "💡",
-                Level::Volume => "🔊",
-                Level::Contrast => "◐",
-            };
-            ui.add_sized([140.0, 28.0], egui::Label::new(RichText::new(format!("{icon}  {}", level.label())).color(c_text())));
-            let w = (ui.available_width() - 64.0).max(100.0);
+            if !narrow {
+                ui.add_sized([140.0, 28.0], egui::Label::new(RichText::new(&label).color(c_text())));
+            }
+            let w = (ui.available_width() - 56.0).max(40.0);
             ui.spacing_mut().slider_width = w;
             let r = ui.add(egui::Slider::new(value, 0.0..=100.0).show_value(false).step_by(1.0));
             ui.label(RichText::new(format!("{}%", *value as i64)).strong().color(c_text()));

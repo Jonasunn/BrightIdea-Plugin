@@ -165,6 +165,8 @@ pub(super) struct Library {
     /// Share of the page's width the chosen screen's column on the right takes (the line
     /// beside it is dragged to move it; 0 = not chosen yet).
     pub(super) detail_frac: f32,
+    /// Sample mode "…-bottom": the screen's column scrolled to its end (for pictures).
+    pub(super) sample_bottom: bool,
     pub(super) content: Option<Vec<ContentItem>>,
     presentations: Option<Vec<Presentation>>,
     pub(super) groups: Option<Vec<Group>>,
