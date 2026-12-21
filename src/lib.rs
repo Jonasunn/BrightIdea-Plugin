@@ -41,7 +41,19 @@ pub fn data_dir(local: bool) -> PathBuf {
 /// The helper program (sign-in and preview windows), next to this library.
 pub fn helper_exe() -> PathBuf {
     let name = if cfg!(windows) { "brightidea-helper.exe" } else { "brightidea-helper" };
-    tab::plugin_dir().join(name)
+    let exe = tab::plugin_dir().join(name);
+    // Mac: ReelNotes up to 0.6.5 unpacks the plugin without the helper's "program" mark, so
+    // starting it fails with "Permission denied"; set the mark here.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(&exe) {
+            if m.permissions().mode() & 0o111 == 0 {
+                let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+    exe
 }
 
 reelnotes_plugin_api::export_plugin!(tab::create);
